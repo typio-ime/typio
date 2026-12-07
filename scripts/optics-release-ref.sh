@@ -2,7 +2,7 @@
 set -eu
 
 manifest=${1:-Cargo.toml}
-expected_packages=1
+expected_packages=3
 
 if [ ! -f "$manifest" ]; then
     printf 'error: manifest not found: %s\n' "$manifest" >&2

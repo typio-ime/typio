@@ -15,7 +15,7 @@ xtask = "run --package xtask --"
 # rustc-wrapper = "sccache"
 
 # Keep bare Cargo builds on the optimized native Optics tree with static Optics
-# bundling enabled (the workspace dependency also enables the facade's `static`
+# bundling enabled (the workspace dependencies also enable the `static`
 # feature). Explicit shell variables still take precedence, so contributor
 # builds can select a debugoptimized tree or `OPTICS_DYNAMIC=1` when needed.
 [env]

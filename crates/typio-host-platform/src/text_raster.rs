@@ -1,6 +1,6 @@
 //! Text shaping + rasterisation for the candidate panel and status banners.
 //!
-//! Delegates to **`optics::text`** (FreeType + HarfBuzz + Fontconfig + FriBidi,
+//! Delegates to **`optics-text`** (FreeType + HarfBuzz + Fontconfig + FriBidi,
 //! subpixel-positioned R8 coverage atlas). On a device-less CPU canvas
 //! (`optics_gfx_canvas_create` with the CPU backend) the glyph run flows
 //! through the host-coverage path (ADR-0019): `optics-text` rasterises glyphs
@@ -10,8 +10,8 @@
 //! All public sizes/positions are in logical pixels; `optics_text_draw` honours
 //! the canvas content-scale transform so glyphs rasterise crisply on HiDPI.
 
-use optics::gfx::sys as gfx_sys;
-use optics::text::sys as text_sys;
+use optics_gfx::sys as gfx_sys;
+use optics_text::sys as text_sys;
 use text_sys::{
     optics_text_create, optics_text_ctx, optics_text_desc, optics_text_draw, optics_text_draw_opts,
     optics_text_family, optics_text_measure, optics_text_measure_opts, optics_text_metrics,

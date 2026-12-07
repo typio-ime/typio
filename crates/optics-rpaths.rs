@@ -4,7 +4,7 @@
 // Cargo does not propagate a dependency build script's `rustc-link-arg` to a
 // downstream final artifact, and the `DEP_*_RPATHS` metadata published by the
 // Optics `-sys` crates is visible only to direct dependents. Since Typio
-// reaches the native stack through the `optics` facade, neither route survives:
+// depends on the safe `optics-*` wrapper crates rather than `-sys` directly,
 // inspect the same Meson build-tree environment variables the `-sys` build
 // scripts consume, and re-emit rpaths only when an Optics library is linked
 // dynamically. When Optics static archives (`lib*.a` / `*.lib`) are present
@@ -19,7 +19,6 @@ const OPTICS_BUILD_DIR_VARS: &[&str] = &[
     "OPTICS_UI_BUILD_DIR",
     "OPTICS_WINDOW_BUILD_DIR",
     "OPTICS_APP_BUILD_DIR",
-    "OPTICS_SVG_BUILD_DIR",
 ];
 
 /// Per-library `(meson_subdir, lib_stem, override_vars)` tuples in precedence order.
@@ -29,16 +28,6 @@ const OPTICS_LIBRARY_BUILD_VARS: &[(&str, &str, &[&str])] = &[
     ("ui", "optics_ui", &["OPTICS_UI_BUILD_DIR", "OPTICS_BUILD_DIR"]),
     ("window", "optics_window", &["OPTICS_WINDOW_BUILD_DIR", "OPTICS_BUILD_DIR"]),
     ("app", "optics_app", &["OPTICS_APP_BUILD_DIR", "OPTICS_BUILD_DIR"]),
-    (
-        "svg",
-        "optics_svg",
-        &[
-            "OPTICS_SVG_BUILD_DIR",
-            "OPTICS_BUILD_DIR",
-            "OPTICS_UI_BUILD_DIR",
-            "OPTICS_APP_BUILD_DIR",
-        ],
-    ),
 ];
 
 /// Return the distinct Optics Meson build directories named by the environment.

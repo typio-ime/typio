@@ -5,7 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.6.11] - 2026-12-07
+
+### Changed
+
+- **Optics v0.0.101 alignment.** Replaced the retired `optics` facade with
+  direct `optics-gfx`, `optics-text`, and `optics-app` workspace dependencies
+  at tag `v0.0.101` (each with `features = ["static"]`), and moved CI
+  `OPTICS_PINNED_REF` to `a5c523da`. Dropped the removed `svg` layer from the
+  rpath probe and CI link gate, adopted per-corner rrect radii in the Panel,
+  replaced `Config::inspector()` with `Config::devtools(DevtoolsMode::Env)`,
+  and moved the settings UI onto the builder, `Nav`, `ToastQueue`, and badge
+  APIs, with sidebar selection replacing the nav entry instead of pushing an
+  unreachable history. Amended `[INV-WKS-06]` (ADR-0067).
+- **CI provisions the Optics toolchain once.** A composite action,
+  `.github/actions/build-optics`, installs Meson 1.8+, `clang-19` (C23
+  `#embed`), `spirv-tools`, FriBidi, `libsystemd`, and a SHA-256-verified Slang
+  release, replacing three duplicated steps that used distribution Meson 1.3,
+  GCC 13, and the no-longer-used `glslang-tools`.
+- **Developer and packaging docs list the current Optics build toolchain**
+  (Meson 1.8+, GCC 15+/Clang 19+, `slangc`, `spirv-val`) and the promotion guide
+  updates all three Optics tags and CI's pin.
+
+### Added
+
+- **`scripts/check-optics-pin.sh`**, run first in CI, fails when the Optics
+  tags in `Cargo.toml` disagree or `OPTICS_PINNED_REF` is not the commit the
+  tag resolves to.
+- **A Documentation governance CI job** running `tools/check-docs.sh`, which
+  the testing guide already listed as a blocking gate.
 
 ### Fixed
 
@@ -37,6 +65,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   gated on a worker that no longer existed. The retry now fires once its backoff
   expires, and a respawn thread that cannot start or dies counts as a failure
   instead of panicking or being silently forgotten.
+- **The Valgrind leak gate can fail.** Each run was piped through
+  `grep … || true`, which discarded Valgrind's `--error-exitcode`, so a definite
+  leak never failed the job. Exit statuses are now checked per run, and test
+  executables are resolved from Cargo's JSON output instead of the newest file
+  in `target/debug/deps`.
 
 ## [0.6.10] - 2026-11-25
 

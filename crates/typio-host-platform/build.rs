@@ -17,10 +17,11 @@ fn main() {
     let build_dirs = optics_build_dirs();
     enforce_optimized_gfx_for_release(&build_dirs);
 
-    // The platform crate reaches Optics `gfx` and `text` through the `optics` facade,
-    // so the `-sys` crates' `links` metadata is no longer visible here. Emit
-    // the build-tree rpaths when Optics is linked dynamically so test harnesses
-    // load the libraries bindgen saw rather than a stale system install.
+    // The platform crate depends on the safe `optics-gfx` and `optics-text`
+    // crates, so the `-sys` crates' `links` metadata is not directly visible
+    // here. Emit the build-tree rpaths when Optics is linked dynamically so
+    // test harnesses load the libraries bindgen saw rather than a stale system
+    // install.
     emit_optics_rpaths();
 
     println!("cargo:rerun-if-changed=build.rs");

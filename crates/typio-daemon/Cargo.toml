@@ -1,6 +1,6 @@
 [package]
 name = "typio-daemon"
-version = "0.6.10"
+version = "0.6.11"
 description = "Typio Wayland input-method daemon"
 edition.workspace = true
 license.workspace = true
@@ -13,8 +13,8 @@ path = "src/bin/typio.rs"
 
 [features]
 default = ["wayland", "systray"]
-wayland = ["dep:typio-host-platform", "dep:wayland-client", "dep:wayland-scanner", "dep:wayland-backend", "dep:xkbcommon", "dep:optics", "dep:wayland-sys"]
-systray = ["dep:zbus", "dep:optics"]
+wayland = ["dep:typio-host-platform", "dep:wayland-client", "dep:wayland-scanner", "dep:wayland-backend", "dep:xkbcommon", "dep:optics-gfx", "dep:optics-text", "dep:wayland-sys"]
+systray = ["dep:zbus", "dep:optics-gfx", "dep:optics-text"]
 
 [dependencies]
 wayland-client = { optional = true, version = "0.31" }
@@ -34,7 +34,8 @@ zbus = { workspace = true, optional = true }
 libc.workspace = true
 xkbcommon = { workspace = true, optional = true }
 
-optics = { workspace = true, optional = true, features = ["text"] }
+optics-gfx = { workspace = true, optional = true }
+optics-text = { workspace = true, optional = true }
 wayland-sys = { workspace = true, optional = true }
 tracing.workspace = true
 tracing-log.workspace = true

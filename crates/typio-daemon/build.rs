@@ -57,11 +57,11 @@ fn main() {
     let enable_voice = env::var("CARGO_FEATURE_VOICE").is_ok();
     let have_gfx = enable_wayland;
 
-    // The daemon reaches Optics `gfx` and `text` through the `optics` facade, so the
-    // `-sys` crates' `links` metadata is no longer visible here. Re-derive the
-    // Meson build-tree rpaths from the same variables the bindings consume, so
-    // the daemon and its test harnesses load the libraries bindgen saw rather
-    // than a stale system install.
+    // The daemon depends on the safe `optics-gfx` and `optics-text` crates, so
+    // the `-sys` crates' `links` metadata is not directly visible here.
+    // Re-derive the Meson build-tree rpaths from the same variables the
+    // bindings consume, so the daemon and its test harnesses load the libraries
+    // bindgen saw rather than a stale system install.
     emit_optics_rpaths();
 
     // Emit env vars for option_env!() consumption at compile time.

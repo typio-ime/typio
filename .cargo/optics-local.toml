@@ -9,9 +9,11 @@
 # lockfile in that worktree; the repository hook keeps the local lockfile out
 # of commits. Remove the generated file before promoting an Optics release.
 [patch."https://github.com/ming2k/optics"]
-# The facade's path dependencies resolve the rest of the unified Optics
-# workspace (`crates/*`) from the sibling checkout.
-optics = { path = "../optics/crates/optics" }
+# Patch the orthogonal Optics crates directly; their internal workspace path
+# dependencies resolve the remaining `optics-*` crates from the sibling checkout.
+optics-gfx = { path = "../optics/crates/optics-gfx" }
+optics-text = { path = "../optics/crates/optics-text" }
+optics-app = { path = "../optics/crates/optics-app" }
 
 # Override the workspace's default `static` Optics feature during local
 # iteration so C and shader changes in `../optics/build` take effect via rpath

@@ -1,8 +1,7 @@
 //! Build script for typio-settings.
 //!
-//! The settings application reaches `optics::app`, `optics::window`, and
-//! `optics::ui` through the `optics` facade, so it does not see the `-sys`
-//! crates' `links` metadata.
+//! The settings application depends on `optics-app`, so it does not see the
+//! transitive `-sys` crates' `links` metadata directly.
 //! Re-emit the native library rpaths when Optics is linked dynamically so local
 //! and CI binaries load the sibling Optics build tree rather than a stale
 //! system install. Statically linked binaries emit no rpath tags.

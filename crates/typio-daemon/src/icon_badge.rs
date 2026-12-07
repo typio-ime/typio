@@ -1,14 +1,14 @@
 //! CPU rasteriser for language text badges into SNI ARGB32 pixmaps.
 //!
-//! Uses the shared `optics::text` and `optics::gfx` CPU-canvas stack, the same
+//! Uses the shared `optics-text` and `optics-gfx` CPU-canvas stack, the same
 //! text backend as the candidate panel.
 
 use gfx_sys::{
     optics_gfx_canvas_begin, optics_gfx_canvas_cpu_pixels, optics_gfx_canvas_create,
     optics_gfx_canvas_end, optics_gfx_canvas_release,
 };
-use optics::gfx::sys as gfx_sys;
-use optics::text::sys as text_sys;
+use optics_gfx::sys as gfx_sys;
+use optics_text::sys as text_sys;
 use text_sys::{
     optics_text_create, optics_text_ctx, optics_text_desc, optics_text_draw, optics_text_draw_opts,
     optics_text_family, optics_text_measure, optics_text_measure_opts, optics_text_release,

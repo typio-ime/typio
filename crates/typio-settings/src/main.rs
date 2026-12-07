@@ -5,7 +5,7 @@ mod ui;
 
 use std::error::Error;
 
-use optics::app::{Application, Config};
+use optics_app::{Application, Config, DevtoolsMode};
 use ui::AppState;
 
 fn main() -> Result<(), Box<dyn Error>> {
@@ -25,7 +25,10 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
 
-    let mut config = Config::new("Typio Settings")?.size(960, 720);
+    let mut config = Config::new("Typio Settings")?
+        .app_id("org.typio.Settings")?
+        .size(960, 720)
+        .devtools(DevtoolsMode::Env);
     if verbose {
         config = config.log_raw();
     }

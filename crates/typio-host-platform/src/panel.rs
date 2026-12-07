@@ -1,8 +1,8 @@
 //! Candidate panel — Optics gfx CPU (software) rendering + host-managed SHM buffer.
 //!
-//! `optics::gfx`'s CPU-backed canvas (`optics_gfx_canvas_create` with the CPU backend)
+//! `optics-gfx`'s CPU-backed canvas (`optics_gfx_canvas_create` with the CPU backend)
 //! rasterises the panel background, selection highlight and text on the host — no Vulkan device, surface,
-//! swapchain or dma-buf. Text is shaped by `optics::text` and drawn into the same
+//! swapchain or dma-buf. Text is shaped by `optics-text` and drawn into the same
 //! canvas pass via the host-coverage glyph path (ADR-0019). The composited
 //! RGBA8 framebuffer returned from `optics_gfx_canvas_cpu_pixels` is byte-swapped
 //! into a host-owned `wl_shm` `wl_buffer` (RGBA→ARGB8888) and attached to the
@@ -26,7 +26,7 @@ use gfx_sys::{
     optics_gfx_color_rgba, optics_gfx_error_info, optics_gfx_get_last_error, optics_gfx_rect,
     optics_gfx_result,
 };
-use optics::gfx::sys as gfx_sys;
+use optics_gfx::sys as gfx_sys;
 use wayland_client::protocol::wl_shm;
 use wayland_client::{Proxy, QueueHandle};
 use wayland_sys::{
@@ -93,7 +93,16 @@ unsafe fn draw_rounded_background(
         kind: gfx_sys::optics_gfx_geom_kind::OPTICS_GFX_GEOM_RRECT,
         ..Default::default()
     };
-    geometry.__bindgen_anon_1.rrect = gfx_sys::optics_gfx_geom_rrect_data { rect, radius };
+    geometry.__bindgen_anon_1.rrect = gfx_sys::optics_gfx_geom_rrect_data {
+        rect,
+        radii: gfx_sys::optics_gfx_corner_radii {
+            tl: radius,
+            tr: radius,
+            br: radius,
+            bl: radius,
+        },
+        curvature: 0.0,
+    };
     let mut brush = gfx_sys::optics_gfx_brush {
         kind: gfx_sys::optics_gfx_brush_kind::OPTICS_GFX_BRUSH_SOLID,
         opacity: 1.0,
@@ -201,7 +210,7 @@ pub struct Panel {
 }
 
 impl Panel {
-    /// Create a panel that renders on the CPU via `optics::gfx` and presents through a
+    /// Create a panel that renders on the CPU via `optics-gfx` and presents through a
     /// host-managed `wl_shm` buffer on `wl_surface`.
     ///
     /// # Safety

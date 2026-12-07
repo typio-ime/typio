@@ -27,16 +27,19 @@ client, and the `typio-settings` graphical settings application.
 
 ## Building
 
-Requires Wayland, xkbcommon, fontconfig/harfbuzz/freetype, PipeWire for voice
-capture, and the optics graphics stack. `typio-runtime`,
+Requires Wayland, xkbcommon, fontconfig/harfbuzz/freetype/fribidi, PipeWire for
+voice capture, and the optics graphics stack. Building Optics additionally needs
+Meson 1.8+, a C23 compiler with `#embed` (GCC 15+ or Clang 19+), and the Slang
+(`slangc`) and SPIRV-Tools (`spirv-val`) shader toolchain; see
+[Developer Setup](docs/dev/setup.md#prerequisites). `typio-runtime`,
 `typio-engine-protocol`, `typio-engine-manifest`, `typio-engine-check`,
 `typio-control`, `typio-client`, and `typio-settings` are workspace crates in
 this repository.
 
 The daemon build is Cargo. The Optics C stack is still a native Meson build, so
-build the sibling optics checkout first. Typio consumes the single `optics`
-facade crate; feature flags select only the `gfx`, `text`, and `app` layers each
-binary needs.
+build the sibling optics checkout first. Typio depends directly on the
+`optics-gfx`, `optics-text`, and `optics-app` crates, each binary pulling in
+only the layers it needs.
 
 ```bash
 # Build the native dependencies first (from the Typio repo root).

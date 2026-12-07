@@ -47,11 +47,12 @@ discovered on the build host.
   to obtain state.
 - **`[INV-WKS-05]`** The runtime is embedded, not installed: `typio-runtime`
   builds an `rlib` and the daemon binary is `typio`.
-- **`[INV-WKS-06]`** Optics Rust bindings resolve through the single `optics`
-  facade crate from tagged Git sources; no crate declares a granular Optics
-  layer dependency. Native Optics libraries come from a Meson build tree or an
-  installed prefix found via environment variables or `pkg-config`; no Optics
-  source is vendored here.
+- **`[INV-WKS-06]`** Optics Rust bindings resolve through the orthogonal
+  `optics-*` crates (`optics-gfx`, `optics-text`, `optics-app`) declared once
+  in `[workspace.dependencies]` from one tagged Git release; member crates
+  inherit them with `workspace = true` and never name a `-sys` crate. Native
+  Optics libraries come from a Meson build tree or an installed prefix found
+  via environment variables or `pkg-config`; no Optics source is vendored here.
 - **`[INV-WKS-07]`** Local cross-repository mode is a linked worktree, not a
   committed change: it activates through `.cargo/config.toml` copied from
   `.cargo/optics-local.toml`, and neither that file nor the local `Cargo.lock`
@@ -98,12 +99,12 @@ flowchart BT
     CK --> MA
     CO[typio-control] --> CL[typio-client]
     ST[typio-settings] --> CL
-    ST --> OP[optics facade]
+    ST --> OP[optics-app]
 ```
 
 | Rule | Enforcement |
 |---|---|
-| The runtime is platform-neutral | `typio-runtime` depends on `typio-engine-protocol`, TOML/serde, `libc`, `log`, and `nix` — no Wayland, `optics::gfx`, `optics::window`, or `optics::ui` crate appears in its manifest |
+| The runtime is platform-neutral | `typio-runtime` depends on `typio-engine-protocol`, TOML/serde, `libc`, `log`, and `nix` — no Wayland, `optics-gfx`, `optics-window`, or `optics-ui` crate appears in its manifest |
 | Host policy types are shareable | `typio-host-types` depends only on `bitflags` and `tracing` |
 | The protocol is the engine boundary | `typio-engine-protocol` has no workspace dependencies; the daemon, the manifest crate, and the conformance tool all consume it, and an engine worker may not link `typio-runtime` |
 | Clients are TIP-only | `typio-client` depends on `serde_json` alone; `typio-control` depends on `typio-client`, `clap`, and `serde_json`; `typio-settings` depends on `typio-client` plus the Optics bindings |
@@ -118,22 +119,22 @@ clients only over TIP.
 
 | Concern | Canonical (primary worktree) | Local cross-repository worktree |
 |---|---|---|
-| Rust bindings | Tagged `optics` facade in `[workspace.dependencies]` | Sibling `../optics/crates/optics` through a Cargo `[patch]` table |
-| Native libraries | `pkg-config` or the local Meson build tree | Sibling `../optics/build-release` |
+| Rust bindings | Tagged `optics-gfx`, `optics-text`, and `optics-app` crates in `[workspace.dependencies]` | Sibling `../optics/crates/optics-*` through a Cargo `[patch]` table |
+| Native libraries | `pkg-config` or the local Meson build tree | Sibling `../optics/build` (shared, via `OPTICS_DYNAMIC=1`) |
 | `Cargo.lock` | Remote Git commits; tracked in Git | Local path dependencies; ignored by the commit hook |
 | Cargo configuration | Default, or `.cargo/config.example.toml` | `.cargo/config.toml` copied from `.cargo/optics-local.toml` |
 
-The workspace pins the single `optics` facade crate to a tagged Optics release
-(tag `v0.0.83` in `[workspace.dependencies]` at the time of writing), with
-`default-features = false`. Each consumer enables only the layers it uses:
-`text` for the daemon and host platform, and `app` for the settings
-application. The `app` feature pulls in the `optics::app` application shell
-together with the `optics::ui`, `optics::window`, `optics::text`, and
-`optics::gfx` layers. Raw FFI remains reachable through the facade's `gfx::sys`
-and `text::sys` re-exports, so no crate declares a granular Optics dependency
-of its own. The native Optics libraries have no Cargo-native build yet, so
-contributors compile the sibling Optics tree with Meson and point the `-sys`
-build scripts underneath the facade at it:
+The workspace pins the orthogonal Optics crates to one tagged Optics release
+(tag `v0.0.101` in `[workspace.dependencies]` at the time of writing), each with
+the `static` feature. Each consumer depends only on the layers it uses:
+`optics-gfx` and `optics-text` for the daemon and host platform, and
+`optics-app` for the settings application. `optics-app` pulls in the
+`optics-ui`, `optics-window`, and `optics-gfx` layers and re-exports them as
+`optics_app::{ui, window, gfx}`. Raw FFI is reachable through each crate's
+`sys` re-export (`optics_gfx::sys`, `optics_text::sys`). The native Optics
+libraries have no Cargo-native build yet, so contributors compile the sibling
+Optics tree with Meson and point the `-sys` build scripts underneath those
+crates at it:
 
 ```bash
 meson setup ../optics/build ../optics -Dtext=true --buildtype=debugoptimized
@@ -146,23 +147,24 @@ export OPTICS_SOURCE_DIR="$PWD/../optics"
 libraries. Typio enables Optics's `static` feature, so when archives (`lib*.a`)
 are present the `-sys` crates link Optics statically while keeping system
 libraries dynamic, and Typio binaries require no build-tree rpath or runtime
-Optics shared libraries. When linking against shared Optics libraries (via
-`OPTICS_DYNAMIC=1` or a shared-only build tree), the Typio build scripts derive
-those directories and bake an `-Wl,-rpath` into the binaries so neither a system
-install nor an `LD_LIBRARY_PATH` entry is required in the development loop. Linking directly to the Meson tree is the supported
-development path; an installed prefix works when `OPTICS_BUILD_DIR` and the
+Optics shared libraries. A shared-only build tree fails the link under that
+feature unless `OPTICS_DYNAMIC=1` is set. When linking against shared Optics
+libraries through `OPTICS_DYNAMIC=1`, the Typio build scripts derive those
+directories and bake an `-Wl,-rpath` into the binaries so neither a system
+install nor an `LD_LIBRARY_PATH` entry is required in the development loop.
+Linking directly to the Meson tree is the supported development path; an installed prefix works when `OPTICS_BUILD_DIR` and the
 per-library `*_BUILD_DIR` variables are unset.
 
 Local cross-repository mode is a **linked Git worktree**: the primary worktree
-stays on `main` with the canonical graph, while a long-lived `dev` worktree
+stays on `main` with the canonical graph, while a long-lived `local` worktree
 resolves live sibling Optics sources. Activating it means copying
 `.cargo/optics-local.toml` to `.cargo/config.toml` and installing the repository
 hooks with `git config core.hooksPath .githooks`. The hook refuses to commit a
 `Cargo.lock` that reflects local paths, and refuses a release-shaped version bump
-while local mode is active. Promoting an Optics release — moving the facade
-tag, moving `OPTICS_PINNED_REF` in the CI workflow, and regenerating the
+while local mode is active. Promoting an Optics release — moving the Optics
+crate tag, moving `OPTICS_PINNED_REF` in the CI workflow, and regenerating the
 canonical lockfile — is specified in [Local Optics
-Development](../dev/optics-local-development.md); the product release process
+Development](../dev/local-worktree.md); the product release process
 itself belongs to [Engineering Workflow](../dev/standards/workflow.md).
 
 ### 3.4 CI topology
@@ -173,18 +175,19 @@ newer run starts for the same ref.
 
 | Job | Gates |
 |---|---|
-| Check, Format, and Lint | `cargo fmt -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` |
-| Cargo build & test | `cargo build --workspace`; `cargo test --workspace` with the Optics build tree on the library path |
+| Check, Format, and Lint | `scripts/check-optics-pin.sh` (one Optics tag in `Cargo.toml`, matching `OPTICS_PINNED_REF`); `cargo fmt -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` |
+| Cargo build & test | `cargo build --workspace`; `cargo test --workspace`; `typio` and `typio-settings` carry no Optics `NEEDED` entry and no `RPATH`/`RUNPATH` |
+| Documentation governance | `tools/check-docs.sh` |
 | RustSec audit | `cargo audit` over the locked dependency graph |
-| Valgrind leak gate (FFI render paths) | Builds the daemon and host-platform test binaries, then runs Valgrind with definite-leak detection over the `icon_badge`, `text_raster`, and `panel::` test filters, using `tools/valgrind-leak-gate.supp` |
+| Valgrind leak gate (FFI render paths) | Builds the daemon and host-platform test binaries, then runs Valgrind with definite-leak detection over the `icon_badge`, `text_raster`, and `panel::` test filters, using `tools/valgrind-leak-gate.supp`; a definite leak or a failing test fails the job |
 
-Three jobs install the system toolchain and clone Optics at the pinned commit
-recorded in the workflow's `OPTICS_PINNED_REF` environment variable, then build
-it with Meson before running Cargo. No job carries an `if` condition, so all four
-are evaluated for a pull request and any failing job fails the run. The
-documentation gate is defined separately in
-[Engineering Workflow](../dev/standards/workflow.md), which runs
-`tools/check-docs.sh`.
+The three jobs that link Optics share the composite action
+`.github/actions/build-optics`. It provisions the native toolchain Optics
+requires (Meson 1.8+, `clang-19` for C23 `#embed`, Slang `slangc` from a
+checksum-verified archive, and `spirv-val`), clones Optics at the workflow's
+`OPTICS_PINNED_REF`, builds it with Meson, and exports `OPTICS_BUILD_DIR` and
+`OPTICS_SOURCE_DIR` for the Cargo steps. No job carries an `if` condition, so
+all five are evaluated for a pull request and any failing job fails the run.
 
 ### 3.5 Version source
 
@@ -227,6 +230,6 @@ record status is tracked in the [ADR Index](../adr/index.md).
 
 - [Module Map](../dev/module-map.md) — per-crate source coordinates
 - [Developer Setup](../dev/setup.md) — prerequisites, feature flags, and build commands
-- [Local Optics Development](../dev/optics-local-development.md) — local Optics setup, dependency modes, and pin promotion
+- [Local Worktree](../dev/local-worktree.md) — local Optics setup, dependency modes, and pin promotion
 - [Interface Stability Reference](../reference/stability.md) — the tier of each externally consumable interface
 - [Engine Runtime](engine-runtime.md) and [Control Plane and Clients](control-and-clients.md) — the subsystems these crates implement

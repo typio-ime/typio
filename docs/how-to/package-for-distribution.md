@@ -15,6 +15,11 @@ equivalent environment override, so the Optics archives are bundled statically
 into the binaries and only system libraries remain dynamic; set
 `OPTICS_DYNAMIC=1` when packaging against shared system Optics libraries.
 
+Building the Optics tree needs Meson 1.8+, a C23 compiler with `#embed`
+(GCC 15+ or Clang 19+), and `slangc` plus `spirv-val` on the build machine.
+None of them is a runtime dependency: Optics bakes its shaders into the
+libraries as SPIR-V.
+
 **Expected outcome:** `target/release/typio`, `target/release/typioctl`, and
 `target/release/typio-settings` exist.
 
@@ -62,8 +67,10 @@ The daemon requires:
 - D-Bus runtime support for StatusNotifierItem tray integration
 - `pw-record` (PipeWire) at runtime for voice capture when voice support is used
 - FreeType, HarfBuzz, FriBidi, and fontconfig support libraries for candidate-panel
-  text shaping (consumed by `TextRaster` via `optics::text`)
+  text shaping (consumed by `TextRaster` via `optics-text`)
 - Vulkan loader (`libvulkan`) required by the Optics `gfx` runtime
+- `libsystemd` for `typio-settings` when the Optics tree was configured with it
+  (it enables the AT-SPI accessibility bridge and live theme watching)
 - Shared `liboptics_gfx`, `liboptics_text`, `liboptics_ui`, `liboptics_window`,
   and `liboptics_app` from the packaged Optics build only when built with
   dynamic Optics linking (`OPTICS_DYNAMIC=1`); static Optics builds embed those

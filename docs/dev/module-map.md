@@ -76,7 +76,7 @@ Coordinates for the user-visible candidate Panel lifecycle
 | Preedit/panel sync plan and positioned-UI timeout | `crates/typio-daemon/src/text_ui_state.rs` |
 | Focus effects pipeline (clear_preedit, focus_out, reset) | `crates/typio-daemon/src/session_glue.rs`, `crates/typio-daemon/src/focus_controller.rs` |
 | Candidate flush from the reactor step | `crates/typio-daemon/src/app/panel_driver.rs` |
-| Offscreen `optics::gfx` render + SHM attach | `crates/typio-host-platform/src/panel.rs`, `crates/typio-host-platform/src/panel_shm.rs` |
+| Offscreen `optics-gfx` render + SHM attach | `crates/typio-host-platform/src/panel.rs`, `crates/typio-host-platform/src/panel_shm.rs` |
 
 The coordinator and the scheduler moved out of the daemon crate: the panel
 schedule state machine today has exactly two states, `Idle` and `Dirty`
@@ -593,7 +593,7 @@ Coordinates for the idle loop, its deadlines, and the bounded-work budgets
 | Panel acquire and present | non-blocking `wl_shm` acquire in `crates/typio-host-platform/src/panel.rs` |
 
 Build profiles are not a runtime coordinate: the contributor build uses Meson's
-`debugoptimized` profile for the `optics::gfx` family and Cargo for Rust, and shipping
+`debugoptimized` profile for the `optics-gfx` family and Cargo for Rust, and shipping
 builds use `release`. See [Developer Setup](setup.md). Measurement tooling is
 `powertop`, whose per-process wakeups-per-second row is the metric — it is not
 otherwise documented in this repository.

@@ -7,8 +7,8 @@ presentation, font loading, theme resolution, and cache invalidation.
 
 ## CPU render and SHM present pipeline
 
-The Panel renders entirely on the CPU — `optics::gfx`'s software canvas for fills and
-`optics::text` for glyphs (FreeType/HarfBuzz/Fontconfig via `optics-text-sys`) — and
+The Panel renders entirely on the CPU — `optics-gfx`'s software canvas for fills and
+`optics-text` for glyphs (FreeType/HarfBuzz/Fontconfig via `optics-text-sys`) — and
 attaches the result to its
 `zwp_input_popup_surface_v2` `wl_surface` through host-managed `wl_shm`
 buffers. There is no Vulkan device, surface, swapchain, dma-buf, or GPU readback

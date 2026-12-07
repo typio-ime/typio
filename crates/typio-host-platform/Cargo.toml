@@ -14,7 +14,8 @@ wayland-client = { workspace = true }
 wayland-scanner = { workspace = true }
 wayland-backend = { workspace = true }
 wayland-sys = { workspace = true }
-optics = { workspace = true, features = ["text"] }
+optics-gfx = { workspace = true }
+optics-text = { workspace = true }
 xkbcommon = { workspace = true }
 nix.workspace = true
 libc.workspace = true

@@ -30,7 +30,7 @@ cargo test -p typio-daemon
 
 The Optics export variables must be present in every shell that runs `cargo
 build`, `test`, or `run` (or configured via `.cargo/optics-local.toml` in a
-linked `typio-dev` worktree). `OPTICS_BUILD_DIR` and `OPTICS_SOURCE_DIR` cover
+linked `typio-local` worktree). `OPTICS_BUILD_DIR` and `OPTICS_SOURCE_DIR` cover
 every Optics layer (`gfx`, `text`, `ui`, `window`, and `app`), including
 `typio-settings`; per-library `OPTICS_GFX_*` / `OPTICS_TEXT_*` / `OPTICS_UI_*` /
 `OPTICS_WINDOW_*` / `OPTICS_APP_*` variables remain supported as fine-grained
@@ -40,7 +40,7 @@ Typio's `optics` dependency enables Optics's `static` feature by default, so
 canonical and release builds embed `liboptics_*.a` archives into the Typio
 binaries (only OS/system libraries remain dynamic, with no build-tree rpath).
 During local development, setting `OPTICS_DYNAMIC=1` (as `.cargo/optics-local.toml`
-does in `typio-dev`) links shared `liboptics_*.so` libraries with `-Wl,-rpath`
+does in `typio-local`) links shared `liboptics_*.so` libraries with `-Wl,-rpath`
 so C and shader edits take effect without relinking Rust; pass
 `OPTICS_DYNAMIC=0` to verify the production static link on demand. `typio-runtime`,
 `typio-engine-protocol`, `typio-engine-manifest`, `typio-engine-check`, `typio-client`,
@@ -55,12 +55,17 @@ The shipping daemon is the Rust `typio` binary from `crates/typio-daemon`.
 Install these from your system package manager:
 
 - Rust 1.85+ and Cargo
-- Meson 1.0+, Ninja 1.10+, and `glslangValidator` to build the Optics C libraries from source
-- C23 compiler and `pkg-config`
+- Meson 1.8+, Ninja 1.10+, and `pkg-config` to build the Optics C libraries from source
+- A C23 compiler with `#embed` support: GCC 15+ or Clang 19+ (export `CC=clang-19`
+  where the system GCC is older, e.g. Ubuntu 24.04)
+- The Slang compiler (`slangc`) and `spirv-val` from SPIRV-Tools; Optics's
+  `optics-sc` shader toolchain runs both at build time only
 - Wayland client libraries and `xkbcommon`
-- Vulkan headers (Optics `gfx` is Vulkan-rooted; the host uses only its CPU canvas, but
+- Vulkan 1.3 headers (Optics `gfx` is Vulkan-rooted; the host uses only its CPU canvas, but
   the headers are required to build liboptics_gfx)
-- FreeType, HarfBuzz, fontconfig
+- FreeType, HarfBuzz, FriBidi, fontconfig
+- Optional: `libsystemd`, which enables the settings window's AT-SPI accessibility
+  bridge and live theme watching
 - PipeWire's `pw-record` on the runtime PATH for voice capture
 
 Versions are not capped; the project is tested against current Arch Linux
@@ -85,13 +90,13 @@ projects/
     ├── libs/gfx/, libs/text/     # C canvas and text shaping libraries; build in-tree and point OPTICS_BUILD_DIR at it
     ├── libs/window/, libs/ui/    # settings window and widget toolkit
     ├── libs/app/                 # application shell binding UI to a window
-    └── crates/                   # unified Cargo workspace: the `optics` facade plus `optics-*` layer crates
+    └── crates/                   # unified Cargo workspace: the orthogonal `optics-*` layer crates and their `-sys` crates
 ```
 
 Typio resolves its runtime, engine-protocol, manifest, vet, command-line, and
 settings crates from local workspace paths. Native optics libraries are
 sibling dependencies found through pkg-config by the `-sys` crates underneath
-the single `optics` facade dependency.
+the `optics-gfx`, `optics-text`, and `optics-app` dependencies.
 
 ## optics-gfx (C library)
 
@@ -192,7 +197,7 @@ Cargo features:
 
 | Feature | Default | When to use it |
 |---|---:|---|
-| `wayland` | yes | Wayland input-method frontend, `optics::gfx`-backed Panel, and voice capture via PipeWire |
+| `wayland` | yes | Wayland input-method frontend, `optics-gfx`-backed Panel, and voice capture via PipeWire |
 | `systray` | yes | StatusNotifierItem tray over D-Bus via zbus |
 
 Disable default features only when isolating a non-Wayland Rust subsystem:

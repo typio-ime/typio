@@ -8,7 +8,7 @@ looks delayed, skips frames, or catches up in bursts.
 ```text
 key → engine → latest CompositionState
     → Panel driver (DIRTY convergence + presentation deduplication)
-    → `optics::gfx` CPU canvas + TextRaster
+    → `optics-gfx` CPU canvas + TextRaster
     → host-owned wl_shm buffer → Wayland compositor
 ```
 

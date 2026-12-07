@@ -29,7 +29,7 @@ Run these from the repository root.
 
 Build the native renderer dependency before the first run; see
 [Developer Setup](setup.md). Without it, `cargo test` fails to link the
-`optics::gfx`-backed crates rather than failing a test.
+`optics-gfx`-backed crates rather than failing a test.
 
 ## 2. Environment and Fixture Matrix
 
@@ -37,7 +37,7 @@ Build the native renderer dependency before the first run; see
 | :--- | :--- | :--- |
 | `OPTICS_BUILD_DIR` | All crates linking the native Optics libraries (`gfx`, `text`, `ui`, `window`, `app`) | The sibling Meson build tree, e.g. `$PWD/../optics/build` |
 | `OPTICS_SOURCE_DIR` | Bindings generated from Optics headers | The sibling Optics source root, e.g. `$PWD/../optics` |
-| `OPTICS_STATIC` | Static archive bundling (`1` to require `liboptics_*.a`; enabled by default via Cargo `static` feature) | Unset (default static in `main` and CI; set `OPTICS_DYNAMIC=1` in `typio-dev`) |
+| `OPTICS_STATIC` | Static archive bundling (`1` to require `liboptics_*.a`; enabled by default via Cargo `static` feature) | Unset (default static in `main` and CI; set `OPTICS_DYNAMIC=1` in `typio-local`) |
 | `LD_LIBRARY_PATH` | Dynamic Optics builds (`OPTICS_DYNAMIC=1`) loading shared libraries at test time | Must include `target/debug` and the Optics build tree |
 | `RUST_LOG` | Tracing output only | Optional; never required for a test to pass |
 | `TYPIO_ENGINE_PATH`, `--engine-dir` | Manual runs and development only | Optional; the shipped default is the system engine directory |
@@ -59,20 +59,22 @@ run without a display.
 
 ## 3. Continuous Integration
 
-Every job runs on `ubuntu-24.04` and builds a pinned Optics revision
-(`OPTICS_PINNED_REF` at workflow level) before touching Cargo, because the
-native Optics `gfx` library is a link-time dependency.
+Every job runs on `ubuntu-24.04`. The jobs that link Optics build the pinned
+revision (`OPTICS_PINNED_REF` at workflow level) through the composite action
+`.github/actions/build-optics` before touching Cargo, because the native Optics
+libraries are a link-time dependency.
 
 | Job | Gate | Blocks a pull request |
 | :--- | :--- | :--- |
-| Check, Format, and Lint | `cargo fmt -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` | Yes |
-| Cargo build and test | `cargo build --workspace`; `cargo test --workspace` | Yes |
+| Check, Format, and Lint | `scripts/check-optics-pin.sh`; `cargo fmt -- --check`; `cargo clippy --workspace --all-targets -- -D warnings` | Yes |
+| Cargo build and test | `cargo build --workspace`; `cargo test --workspace`; no Optics `NEEDED` entry or rpath in `typio` / `typio-settings` | Yes |
 | Documentation governance | `tools/check-docs.sh` | Yes |
 | RustSec audit | `cargo audit` | Yes |
 | Valgrind leak gate | Leak-sensitive suites (`icon_badge`, `text_raster`, `panel`) under `--errors-for-leak-kinds=definite`, with `tools/valgrind-leak-gate.supp` | Yes |
 
 The leak gate suppresses only libfontconfig's process-lifetime pattern cache. A
-real leak on the Typio side fails the gate.
+real leak on the Typio side, or a failing test under Valgrind, fails the gate;
+each run's exit status is checked individually rather than through a pipeline.
 
 When a test runner, environment variable, or CI suite list changes, this page
 changes in the same pull request.
@@ -122,4 +124,4 @@ can be reduced to a helper or a state model.
 
 - [Acceptance](acceptance.md) — user journeys verified by hand before a release
 - [Developer Setup](setup.md) — native prerequisites and the Optics build tree
-- [Local Optics Development](optics-local-development.md) — developing and testing against a local Optics checkout
+- [Local Worktree](local-worktree.md) — developing and testing against a local Optics checkout

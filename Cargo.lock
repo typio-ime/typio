@@ -744,25 +744,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "optics"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
-dependencies = [
- "optics-app",
- "optics-build",
- "optics-gfx",
- "optics-material",
- "optics-scene",
- "optics-svg",
- "optics-text",
- "optics-ui",
- "optics-window",
-]
-
-[[package]]
 name = "optics-app"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-app-sys",
  "optics-build",
@@ -773,8 +757,8 @@ dependencies = [
 
 [[package]]
 name = "optics-app-sys"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -784,8 +768,8 @@ dependencies = [
 
 [[package]]
 name = "optics-build"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "bindgen",
  "pkg-config",
@@ -793,8 +777,8 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -802,74 +786,16 @@ dependencies = [
 
 [[package]]
 name = "optics-gfx-sys"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
-]
-
-[[package]]
-name = "optics-material"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
-dependencies = [
- "optics-build",
- "optics-gfx",
- "optics-gfx-sys",
- "optics-material-sys",
-]
-
-[[package]]
-name = "optics-material-sys"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
-dependencies = [
- "optics-build",
- "optics-gfx-sys",
-]
-
-[[package]]
-name = "optics-scene"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
-dependencies = [
- "optics-build",
- "optics-gfx",
- "optics-scene-sys",
-]
-
-[[package]]
-name = "optics-scene-sys"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
-dependencies = [
- "optics-build",
- "optics-gfx-sys",
-]
-
-[[package]]
-name = "optics-svg"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
-dependencies = [
- "optics-build",
- "optics-gfx",
- "optics-svg-sys",
-]
-
-[[package]]
-name = "optics-svg-sys"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
-dependencies = [
- "optics-build",
- "optics-gfx-sys",
 ]
 
 [[package]]
 name = "optics-text"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -878,8 +804,8 @@ dependencies = [
 
 [[package]]
 name = "optics-text-sys"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -887,8 +813,8 @@ dependencies = [
 
 [[package]]
 name = "optics-ui"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
  "optics-gfx",
@@ -897,8 +823,8 @@ dependencies = [
 
 [[package]]
 name = "optics-ui-sys"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -906,8 +832,8 @@ dependencies = [
 
 [[package]]
 name = "optics-window"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
  "optics-window-sys",
@@ -915,8 +841,8 @@ dependencies = [
 
 [[package]]
 name = "optics-window-sys"
-version = "0.0.86"
-source = "git+https://github.com/ming2k/optics?tag=v0.0.86#d84a8b33e0897f10b104280fb9f42d8888b6557d"
+version = "0.0.101"
+source = "git+https://github.com/ming2k/optics?tag=v0.0.101#a5c523da231a22a71c431514585df1b8eb08bf74"
 dependencies = [
  "optics-build",
  "optics-gfx-sys",
@@ -1415,14 +1341,15 @@ dependencies = [
 
 [[package]]
 name = "typio-daemon"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "bitflags",
  "clap",
  "inotify",
  "libc",
  "nix",
- "optics",
+ "optics-gfx",
+ "optics-text",
  "serde",
  "serde_json",
  "tempfile",
@@ -1470,7 +1397,8 @@ dependencies = [
  "bitflags",
  "libc",
  "nix",
- "optics",
+ "optics-gfx",
+ "optics-text",
  "serde_json",
  "tracing",
  "typio-host-types",
@@ -1491,7 +1419,7 @@ dependencies = [
 
 [[package]]
 name = "typio-runtime"
-version = "0.6.10"
+version = "0.6.11"
 dependencies = [
  "libc",
  "log",
@@ -1506,7 +1434,7 @@ dependencies = [
 name = "typio-settings"
 version = "0.1.0"
 dependencies = [
- "optics",
+ "optics-app",
  "serde",
  "serde_json",
  "tempfile",
