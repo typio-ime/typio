@@ -19,7 +19,7 @@ suspicious behavior, such as a keyboard declining a plain printable key.
 
 ```bash
 cargo run -p typio-engine-check --bin typio-engine-check -- \
-  ../typio-engines/typio-engine-compose/typio-engine-compose.toml
+  ../engines/typio-engine-compose/typio-engine-compose.toml
 
 typio-engine-check <typio-engine-*.toml> [options]
 

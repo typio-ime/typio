@@ -50,10 +50,10 @@ fn resolve_manifest_path(engine_dir: &str, manifest_name: &str) -> Option<PathBu
 fn engine_workspace_root() -> PathBuf {
     // CARGO_MANIFEST_DIR = .../typio/crates/typio-daemon
     // engine sibling checkouts live beside the main repo:
-    // projects/typio-engines/typio-engine-*.
+    // typio-ime/engines/typio-engine-*.
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
     PathBuf::from(manifest_dir)
-        .join("../../../typio-engines")
+        .join("../../../engines")
         .canonicalize()
         .expect("engine workspace root should canonicalise")
 }

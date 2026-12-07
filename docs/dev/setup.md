@@ -80,7 +80,7 @@ shared with non-Typio projects:
 ```text
 projects/
 ├── typio/                        # host + framework + clients + settings GUI
-├── typio-engines/
+├── engines/
 │   ├── typio-engine-compose/     # Cargo: Latin + compose-key keyboard
 │   ├── typio-engine-rime/        # Meson: RIME-based Chinese keyboard
 │   ├── typio-engine-mozc/        # Meson: Mozc-based Japanese keyboard
@@ -221,13 +221,13 @@ recurse. Manifest locations differ per engine — see the table below:
 
 ```bash
 ./target/debug/typio -v \
-  --engine-dir ../typio-engines/typio-engine-compose
+  --engine-dir ../engines/typio-engine-compose
 ```
 
 Equivalently, set the colon-separated `$TYPIO_ENGINE_PATH` once:
 
 ```bash
-export TYPIO_ENGINE_PATH="$PWD/../typio-engines/typio-engine-compose"
+export TYPIO_ENGINE_PATH="$PWD/../engines/typio-engine-compose"
 ./target/debug/typio -v
 ```
 
@@ -243,7 +243,7 @@ convert keystrokes with; without a voice engine the voice push-to-talk path has
 nothing to transcribe with. Build an engine and pass its manifest directory to
 exercise input conversion or voice input.
 
-The engine repositories live under the sibling `typio-engines/` umbrella.
+The engine repositories live under the sibling `engines/` umbrella.
 Protocol compatibility is per engine revision, not implied by directory
 presence:
 
@@ -258,7 +258,7 @@ presence:
 Build the protocol-native Cargo engine from the Typio checkout:
 
 ```bash
-cargo build --release --manifest-path ../typio-engines/typio-engine-compose/Cargo.toml
+cargo build --release --manifest-path ../engines/typio-engine-compose/Cargo.toml
 ```
 
 Engine executables speak Typio Engine Protocol over their inherited fd 3.
@@ -275,7 +275,7 @@ does not ship an ABI compatibility layer.
 Then point the daemon at the directory that contains the manifest:
 
 ```bash
-./target/debug/typio -v --engine-dir ../typio-engines/typio-engine-compose
+./target/debug/typio -v --engine-dir ../engines/typio-engine-compose
 ```
 
 ## Run Tests
