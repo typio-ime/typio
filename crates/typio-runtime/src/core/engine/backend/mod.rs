@@ -1,9 +1,13 @@
-//! Out-of-process engine backend support.
+//! Out-of-process, OS-sandboxed engine backend support.
 //!
-//! The registry owns concrete [`process::ProcessBackend`] values. The old
-//! multi-transport abstraction was removed; engines run as worker processes.
+//! The registry owns concrete [`process::ProcessBackend`] values. Engines run
+//! exclusively as isolated, Landlock-sandboxed worker processes speaking Typio
+//! Engine Protocol v2 over a private `socketpair`.
 
+mod convert;
 pub mod engine_protocol;
 pub mod process;
+pub mod sandbox;
+mod transport;
 
 pub use process::ProcessBackend;

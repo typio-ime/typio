@@ -18,3 +18,4 @@ libc = "0.2"
 tempfile = "3"
 typio-engine-manifest.workspace = true
 typio-engine-protocol.workspace = true
+typio-runtime.workspace = true

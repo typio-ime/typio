@@ -123,7 +123,7 @@ fn vet_process(
     argv: &[String],
     results: &mut Vec<CheckResult>,
 ) {
-    let (mut session, hello) = match EngineSession::spawn(argv) {
+    let (mut session, hello) = match EngineSession::spawn(argv, &manifest.sandbox) {
         Ok(value) => {
             results.push(CheckResult::pass(PROTOCOL, "process_spawn"));
             results.push(CheckResult::pass(PROTOCOL, "engine_hello"));
@@ -331,8 +331,7 @@ fn vet_voice(
     let declares_voice = manifest
         .required
         .iter()
-        .flatten()
-        .chain(manifest.optional.iter().flatten())
+        .chain(manifest.optional.iter())
         .any(|capability| capability == "voice_input");
 
     let reply = match session.request(&Request::ProcessAudio(probe_audio())) {

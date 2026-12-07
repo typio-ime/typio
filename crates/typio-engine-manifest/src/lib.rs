@@ -1,20 +1,22 @@
 //! Typed contract for `typio-engine-*.toml` process manifests.
 //!
 //! The manifest is shared by discovery, conformance tooling, and engine
-//! packages. It describes how to start an isolated engine process; it does not
-//! expose an in-process implementation ABI.
+//! packages. It describes how to start an isolated, sandboxed engine process;
+//! it does not expose an in-process implementation ABI.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// Protocol identifier required in current engine manifests.
 pub const ENGINE_PROTOCOL: &str = "typio-engine-protocol";
 
-/// Default language code used when neither language field is present.
+/// Default language code used when `languages` is empty.
 pub const DEFAULT_LANGUAGE: &str = "und";
 
 /// Parsed representation of a `typio-engine-*.toml` manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct EngineManifest {
     /// Machine-readable engine identifier.
     pub name: String,
@@ -33,24 +35,51 @@ pub struct EngineManifest {
     pub author: Option<String>,
     /// Freedesktop icon name.
     pub icon: Option<String>,
-    /// Legacy single-language declaration.
-    pub language: Option<String>,
     /// Ordered language list, primary first.
-    pub languages: Option<Vec<String>>,
-    /// Single-argument form, placed before `args`.
-    pub arg: Option<String>,
-    /// Array-form process arguments.
-    pub args: Option<Vec<String>>,
+    #[serde(default)]
+    pub languages: Vec<String>,
+    /// Process arguments passed to `command`.
+    #[serde(default)]
+    pub args: Vec<String>,
     /// Capabilities that the host must provide.
-    pub required: Option<Vec<String>>,
+    #[serde(default)]
+    pub required: Vec<String>,
     /// Capabilities that the engine can use when available.
-    pub optional: Option<Vec<String>>,
+    #[serde(default)]
+    pub optional: Vec<String>,
+    /// Declarative least-privilege OS sandbox policy.
+    #[serde(default)]
+    pub sandbox: SandboxPolicy,
     /// Declarative external assets required or recommended by this engine.
-    pub assets: Option<std::collections::HashMap<String, AssetSpec>>,
+    #[serde(default)]
+    pub assets: HashMap<String, AssetSpec>,
+}
+
+/// Declarative least-privilege sandbox policy for an engine child process.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SandboxPolicy {
+    /// Whether the engine is permitted to make or accept TCP network connections.
+    /// Defaults to `false` (network-isolated).
+    #[serde(default)]
+    pub network: bool,
+    /// Additional filesystem paths the engine may read, beyond standard system
+    /// libraries and Typio-managed engine directories.
+    #[serde(default)]
+    pub read_paths: Vec<String>,
+    /// Additional filesystem paths the engine may write, beyond its own
+    /// Typio-managed data and state directories.
+    #[serde(default)]
+    pub write_paths: Vec<String>,
+    /// Optional virtual address space ceiling in MiB (`RLIMIT_AS`).
+    /// Leave unset for engines that reserve large mmap arenas (e.g. ONNX Runtime).
+    #[serde(default)]
+    pub max_memory_mb: Option<u64>,
 }
 
 /// Declarative external asset specification (e.g. models, dictionaries).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AssetSpec {
     /// Asset identifier.
     pub id: String,
@@ -99,34 +128,26 @@ impl EngineManifest {
             .as_deref()
             .filter(|value| !value.is_empty())
             .ok_or_else(|| ManifestError::MissingCommand(manifest_path.to_path_buf()))?;
-        let mut argv = Vec::with_capacity(1 + self.args.as_ref().map_or(0, Vec::len));
+        let mut argv = Vec::with_capacity(1 + self.args.len());
         argv.push(resolve_path_arg(manifest_path, command));
-        if let Some(argument) = self.arg.as_deref().filter(|value| !value.is_empty()) {
-            argv.push(resolve_path_arg(manifest_path, argument));
-        }
-        if let Some(arguments) = self.args.as_ref() {
-            argv.extend(
-                arguments
-                    .iter()
-                    .filter(|value| !value.is_empty())
-                    .map(|value| resolve_path_arg(manifest_path, value)),
-            );
-        }
+        argv.extend(
+            self.args
+                .iter()
+                .filter(|value| !value.is_empty())
+                .map(|value| resolve_path_arg(manifest_path, value)),
+        );
         Ok(argv)
     }
 
-    /// Ordered language list with the legacy and default fallbacks applied.
+    /// Ordered language list with the default fallback applied when empty.
     pub fn effective_languages(&self) -> Vec<String> {
-        if let Some(languages) = self.languages.as_ref().filter(|value| !value.is_empty()) {
-            return languages.clone();
-        }
-        if let Some(language) = self.language.as_ref().filter(|value| !value.is_empty()) {
-            return vec![language.clone()];
+        if !self.languages.is_empty() {
+            return self.languages.clone();
         }
         vec![DEFAULT_LANGUAGE.to_string()]
     }
 
-    /// Primary language after applying manifest fallbacks.
+    /// Primary language after applying the default fallback.
     pub fn primary_language(&self) -> String {
         self.effective_languages()
             .into_iter()
@@ -202,12 +223,16 @@ type = "keyboard"
 protocol = "typio-engine-protocol"
 display_name = "Rime"
 icon = "typio-rime-symbolic"
-language = "zh"
 languages = ["zh", "yue"]
 command = "./typio-engine-rime"
 args = ["--user-data", "./data"]
 required = ["preedit", "candidates"]
 optional = ["prediction"]
+
+[sandbox]
+network = false
+read_paths = ["/usr/share/rime-data"]
+write_paths = ["~/.local/share/fcitx5/rime"]
 "#;
 
     #[test]
@@ -216,6 +241,12 @@ optional = ["prediction"]
         assert!(manifest.has_required_fields());
         assert_eq!(manifest.effective_languages(), vec!["zh", "yue"]);
         assert_eq!(manifest.primary_language(), "zh");
+        assert!(!manifest.sandbox.network);
+        assert_eq!(manifest.sandbox.read_paths, vec!["/usr/share/rime-data"]);
+        assert_eq!(
+            manifest.sandbox.write_paths,
+            vec!["~/.local/share/fcitx5/rime"]
+        );
         assert_eq!(
             manifest
                 .argv(Path::new("/etc/typio/engines/typio-engine-rime.toml"))
@@ -229,30 +260,37 @@ optional = ["prediction"]
     }
 
     #[test]
-    fn argv_concatenates_arg_then_args_and_preserves_bare_values() {
-        let manifest = EngineManifest::parse(
-            r#"
+    fn rejects_legacy_language_and_arg_fields() {
+        assert!(
+            EngineManifest::parse(
+                r#"
 name = "x"
-type = "voice"
+type = "keyboard"
+protocol = "typio-engine-protocol"
+command = "x"
+language = "zh"
+"#,
+            )
+            .is_err()
+        );
+        assert!(
+            EngineManifest::parse(
+                r#"
+name = "x"
+type = "keyboard"
 protocol = "typio-engine-protocol"
 command = "x"
 arg = "--first"
-args = ["/absolute", "./relative"]
 "#,
-        )
-        .unwrap();
-        assert_eq!(
-            manifest.argv(Path::new("/engines/x.toml")).unwrap(),
-            vec!["x", "--first", "/absolute", "/engines/./relative"]
+            )
+            .is_err()
         );
     }
 
     #[test]
-    fn language_and_filename_fallbacks_are_stable() {
+    fn language_fallback_and_filename_filter_are_stable() {
         let mut manifest = EngineManifest::parse(SAMPLE).unwrap();
-        manifest.languages = Some(Vec::new());
-        assert_eq!(manifest.effective_languages(), vec!["zh"]);
-        manifest.language = None;
+        manifest.languages.clear();
         assert_eq!(manifest.effective_languages(), vec![DEFAULT_LANGUAGE]);
         assert!(is_manifest_filename("typio-engine-rime.toml"));
         assert!(!is_manifest_filename("typio-engine-rime.installed.toml"));
@@ -276,8 +314,7 @@ target_dir = "sherpa-onnx/sensevoice"
 required_files = ["model.int8.onnx", "tokens.txt"]
 "#;
         let manifest = EngineManifest::parse(text).unwrap();
-        let assets = manifest.assets.expect("assets present");
-        let spec = assets.get("model").expect("model asset present");
+        let spec = manifest.assets.get("model").expect("model asset present");
         assert_eq!(spec.id, "sensevoice-small-int8");
         assert_eq!(spec.required_files, vec!["model.int8.onnx", "tokens.txt"]);
         assert_eq!(

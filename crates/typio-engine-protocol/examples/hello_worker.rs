@@ -62,7 +62,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             | Request::ReloadConfig
             | Request::SetActiveMode { .. }
             | Request::CommitCandidate { .. }
-            | Request::InvokeCommand(_) => vec![ReplyRecord::Ok],
+            | Request::InvokeCommand(_)
+            | Request::Cancel(_) => vec![ReplyRecord::Ok],
             Request::Shutdown => unreachable!(),
         };
         write_frame(

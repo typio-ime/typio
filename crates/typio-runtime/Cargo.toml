@@ -1,6 +1,6 @@
 [package]
 name = "typio-runtime"
-version = "0.6.11"
+version = "0.6.12"
 edition.workspace = true
 authors = ["Typio Contributors"]
 license = "MIT"
@@ -8,6 +8,7 @@ description = "Headless input-method state machine and engine scheduler runtime 
 
 [dependencies]
 typio-host-types = { workspace = true }
+typio-engine-manifest = { workspace = true }
 typio-engine-protocol = { workspace = true }
 toml = "0.8"
 serde = { version = "1.0", features = ["derive"] }

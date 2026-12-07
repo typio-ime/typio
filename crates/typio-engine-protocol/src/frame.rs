@@ -8,13 +8,13 @@ pub const ENGINE_PROTOCOL_FD: i32 = 3;
 pub const FRAME_MAGIC: u32 = 0x5459_4550;
 
 /// Current protocol major version.
-pub const PROTOCOL_MAJOR: u16 = 1;
+pub const PROTOCOL_MAJOR: u16 = 2;
 
 /// Current protocol minor version.
 pub const PROTOCOL_MINOR: u16 = 0;
 
-/// Maximum payload accepted from either peer.
-pub const MAX_PAYLOAD_LEN: usize = 8 << 20;
+/// Maximum payload accepted from either peer (32 MiB).
+pub const MAX_PAYLOAD_LEN: usize = 32 << 20;
 
 const HEADER_LEN: usize = 28;
 

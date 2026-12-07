@@ -1,22 +1,22 @@
-//! Typed wire contract for isolated Typio engine processes.
+//! Typed wire contract for isolated Typio engine processes (Protocol v2).
 //!
 //! This crate owns the only contract shared by the daemon and engine
 //! executables. It contains no host runtime, engine implementation ABI, or
-//! platform integration.
+//! platform integration, and has zero external crate dependencies.
 
 mod codec;
 mod frame;
 mod message;
 
-pub use codec::{decode_hex, decode_hex_string, encode_hex, encode_hex_string};
 pub use frame::{
     ENGINE_PROTOCOL_FD, FRAME_MAGIC, Frame, MAX_PAYLOAD_LEN, MessageType, PROTOCOL_MAJOR,
     PROTOCOL_MINOR, read_frame, write_frame,
 };
 pub use message::{
-    Availability, Candidate, Command, Composition, EngineHello, EngineKind, HostHello, KeyEvent,
-    KeyResult, KeyState, Mode, ModeSalience, PreeditFormat, PreeditSegment, Reply, ReplyRecord,
-    Request, SchemaDefault, SchemaField, SchemaType,
+    Availability, Candidate, Command, Composition, EngineEvent, EngineHello, EngineKind, HostHello,
+    KeyEvent, KeyResult, KeyState, MOD_ALT, MOD_CAPSLOCK, MOD_CTRL, MOD_NUMLOCK, MOD_SHIFT,
+    MOD_SUPER, Mode, ModeSalience, PreeditFormat, PreeditSegment, Reply, ReplyRecord, Request,
+    SchemaDefault, SchemaField, SchemaType,
 };
 
 use std::fmt;

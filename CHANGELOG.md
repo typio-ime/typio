@@ -5,6 +5,30 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.12] - 2026-12-07
+
+### Changed
+
+- **Engine Protocol v2 binary wire codec.** Upgraded `typio-engine-protocol` to
+  protocol major version 2 with a zero-dependency binary codec and updated the
+  runtime backend, conformance runner (`typio-engine-check`), and example worker
+  to speak v2 frames.
+- **Strict engine manifest schema.** `typio-engine-manifest` now enforces
+  `#[serde(deny_unknown_fields)]`, removes legacy singular `language` and `arg`
+  fields, and adds declarative `[sandbox]` policy support.
+- **Modularized process backend.** Split `typio-runtime`'s engine process
+  backend into dedicated `transport`, `convert`, and `sandbox` modules.
+- **Sibling engine workspace path.** Updated engine loader test paths and
+  developer docs from `../typio-engines` to `../engines`.
+
+### Added
+
+- **Least-privilege Linux OS sandboxing for engine workers.** Engine worker
+  processes now apply `PR_SET_NO_NEW_PRIVS`, `RLIMIT_CORE = 0`, optional
+  `RLIMIT_AS` (`[sandbox].max_memory_mb`), and Linux Landlock filesystem and
+  network restrictions directly in `pre_exec` based on the manifest's
+  `[sandbox]` declaration.
+
 ## [0.6.11] - 2026-12-07
 
 ### Changed

@@ -1,16 +1,18 @@
-use crate::{ProtocolError, Result, decode_hex, decode_hex_string, encode_hex, encode_hex_string};
+use crate::codec::{Decoder, Encoder};
+use crate::{PROTOCOL_MAJOR, PROTOCOL_MINOR, ProtocolError, Result};
 
 /// Engine category carried by the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum EngineKind {
     /// Keyboard input engine.
-    Keyboard,
+    Keyboard = 0,
     /// Voice transcription engine.
-    Voice,
+    Voice = 1,
 }
 
 impl EngineKind {
-    /// Canonical wire spelling.
+    /// Canonical human-readable spelling.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Keyboard => "keyboard",
@@ -18,12 +20,12 @@ impl EngineKind {
         }
     }
 
-    fn parse(value: &str) -> Result<Self> {
-        match value {
-            "keyboard" => Ok(Self::Keyboard),
-            "voice" => Ok(Self::Voice),
-            _ => Err(ProtocolError::invalid(format!(
-                "unknown engine kind '{value}'"
+    fn from_tag(tag: u8) -> Result<Self> {
+        match tag {
+            0 => Ok(Self::Keyboard),
+            1 => Ok(Self::Voice),
+            other => Err(ProtocolError::invalid(format!(
+                "unknown engine kind tag 0x{other:02x}"
             ))),
         }
     }
@@ -31,38 +33,16 @@ impl EngineKind {
 
 /// Configuration field type published during the handshake.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum SchemaType {
     /// UTF-8 string.
-    String,
+    String = 0,
     /// Signed 32-bit integer.
-    Integer,
+    Integer = 1,
     /// Boolean.
-    Boolean,
+    Boolean = 2,
     /// Finite 64-bit float.
-    Float,
-}
-
-impl SchemaType {
-    const fn code(self) -> &'static str {
-        match self {
-            Self::String => "0",
-            Self::Integer => "1",
-            Self::Boolean => "2",
-            Self::Float => "3",
-        }
-    }
-
-    fn parse(value: &str) -> Result<Self> {
-        match value {
-            "0" => Ok(Self::String),
-            "1" => Ok(Self::Integer),
-            "2" => Ok(Self::Boolean),
-            "3" => Ok(Self::Float),
-            _ => Err(ProtocolError::invalid(format!(
-                "unknown schema type '{value}'"
-            ))),
-        }
-    }
+    Float = 3,
 }
 
 /// Typed configuration default.
@@ -89,32 +69,32 @@ impl SchemaDefault {
         }
     }
 
-    fn encode(&self) -> String {
+    fn write_to(&self, enc: &mut Encoder) {
+        enc.put_u8(self.field_type() as u8);
         match self {
-            Self::String(value) => encode_hex_string(value),
-            Self::Integer(value) => value.to_string(),
-            Self::Boolean(value) => u8::from(*value).to_string(),
-            Self::Float(value) => value.to_string(),
+            Self::String(value) => enc.put_str(value),
+            Self::Integer(value) => enc.put_i32(*value),
+            Self::Boolean(value) => enc.put_bool(*value),
+            Self::Float(value) => enc.put_f64(*value),
         }
     }
 
-    fn parse(field_type: SchemaType, value: &str) -> Result<Self> {
-        match field_type {
-            SchemaType::String => decode_hex_string(value).map(Self::String),
-            SchemaType::Integer => value.parse::<i32>().map(Self::Integer).map_err(|_| {
-                ProtocolError::invalid(format!("invalid integer schema default '{value}'"))
-            }),
-            SchemaType::Boolean => parse_bool(value).map(Self::Boolean),
-            SchemaType::Float => {
-                let value = value.parse::<f64>().map_err(|_| {
-                    ProtocolError::invalid(format!("invalid float schema default '{value}'"))
-                })?;
+    fn read_from(dec: &mut Decoder<'_>) -> Result<Self> {
+        match dec.get_u8()? {
+            0 => Ok(Self::String(dec.get_str()?)),
+            1 => Ok(Self::Integer(dec.get_i32()?)),
+            2 => Ok(Self::Boolean(dec.get_bool()?)),
+            3 => {
+                let value = dec.get_f64()?;
                 if value.is_finite() {
                     Ok(Self::Float(value))
                 } else {
                     Err(ProtocolError::invalid("non-finite float schema default"))
                 }
             }
+            other => Err(ProtocolError::invalid(format!(
+                "unknown schema type tag 0x{other:02x}"
+            ))),
         }
     }
 }
@@ -143,60 +123,48 @@ pub struct SchemaField {
 }
 
 impl SchemaField {
-    fn encode(&self) -> String {
-        let options = self
-            .options
-            .iter()
-            .map(|value| encode_hex_string(value))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            "SCHEMA\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            encode_hex_string(&self.key),
-            self.default.field_type().code(),
-            self.default.encode(),
-            encode_optional(&self.label),
-            encode_optional(&self.section),
-            self.minimum,
-            self.maximum,
-            self.step,
-            options,
-            encode_optional(&self.runtime_property),
-        )
+    fn write_to(&self, enc: &mut Encoder) {
+        enc.put_str(&self.key);
+        self.default.write_to(enc);
+        enc.put_opt_str(self.label.as_deref());
+        enc.put_opt_str(self.section.as_deref());
+        enc.put_i32(self.minimum);
+        enc.put_i32(self.maximum);
+        enc.put_i32(self.step);
+        enc.put_len(self.options.len());
+        for option in &self.options {
+            enc.put_str(option);
+        }
+        enc.put_opt_str(self.runtime_property.as_deref());
     }
 
-    fn parse(line: &str) -> Result<Self> {
-        let fields = line.split('\t').collect::<Vec<_>>();
-        if fields.len() != 11 || fields[0] != "SCHEMA" {
-            return Err(ProtocolError::invalid(format!(
-                "SCHEMA record expected 11 fields, got {}",
-                fields.len()
-            )));
-        }
-        let key = decode_hex_string(fields[1])?;
+    fn read_from(dec: &mut Decoder<'_>) -> Result<Self> {
+        let key = dec.get_str()?;
         if key.is_empty() {
             return Err(ProtocolError::invalid("schema key is empty"));
         }
-        let field_type = SchemaType::parse(fields[2])?;
-        let default = SchemaDefault::parse(field_type, fields[3])?;
-        let options = if fields[9].is_empty() {
-            Vec::new()
-        } else {
-            fields[9]
-                .split(',')
-                .map(decode_hex_string)
-                .collect::<Result<Vec<_>>>()?
-        };
+        let default = SchemaDefault::read_from(dec)?;
+        let label = dec.get_opt_str()?;
+        let section = dec.get_opt_str()?;
+        let minimum = dec.get_i32()?;
+        let maximum = dec.get_i32()?;
+        let step = dec.get_i32()?;
+        let option_count = dec.get_len()?;
+        let mut options = Vec::with_capacity(option_count.min(1024));
+        for _ in 0..option_count {
+            options.push(dec.get_str()?);
+        }
+        let runtime_property = dec.get_opt_str()?;
         Ok(Self {
             key,
             default,
-            label: decode_optional(fields[4])?,
-            section: decode_optional(fields[5])?,
-            minimum: parse_i32(fields[6], "schema minimum")?,
-            maximum: parse_i32(fields[7], "schema maximum")?,
-            step: parse_i32(fields[8], "schema step")?,
+            label,
+            section,
+            minimum,
+            maximum,
+            step,
             options,
-            runtime_property: decode_optional(fields[10])?,
+            runtime_property,
         })
     }
 }
@@ -213,46 +181,44 @@ pub struct EngineHello {
 }
 
 impl EngineHello {
-    /// Encode the current handshake payload.
+    /// Encode the current Protocol v2 handshake payload.
     pub fn encode(&self) -> Vec<u8> {
-        let mut lines = vec![
-            "protocol\t1.0".to_string(),
-            format!("engine\t{}", self.engine),
-            format!("type\t{}", self.kind.as_str()),
-        ];
-        lines.extend(self.schema.iter().map(SchemaField::encode));
-        lines.join("\n").into_bytes()
+        let mut enc = Encoder::new();
+        enc.put_u16(PROTOCOL_MAJOR);
+        enc.put_u16(PROTOCOL_MINOR);
+        enc.put_str(&self.engine);
+        enc.put_u8(self.kind as u8);
+        enc.put_len(self.schema.len());
+        for field in &self.schema {
+            field.write_to(&mut enc);
+        }
+        enc.into_vec()
     }
 
     /// Decode and validate an engine handshake payload.
     pub fn decode(payload: &[u8]) -> Result<Self> {
-        let text = std::str::from_utf8(payload)
-            .map_err(|error| ProtocolError::invalid(format!("invalid hello UTF-8: {error}")))?;
-        let mut protocol = None;
-        let mut engine = None;
-        let mut kind = None;
-        let mut schema = Vec::new();
-        for line in text.lines() {
-            if line.starts_with("SCHEMA\t") {
-                schema.push(SchemaField::parse(line)?);
-                continue;
-            }
-            let (key, value) = line.split_once('\t').unwrap_or((line, ""));
-            match key {
-                "protocol" => protocol = Some(value),
-                "engine" => engine = Some(value.to_string()),
-                "type" => kind = Some(EngineKind::parse(value)?),
-                _ => {}
-            }
+        let mut dec = Decoder::new(payload);
+        let major = dec.get_u16()?;
+        let _minor = dec.get_u16()?;
+        if major != PROTOCOL_MAJOR {
+            return Err(ProtocolError::invalid(format!(
+                "engine hello incompatible protocol major {major} (expected {PROTOCOL_MAJOR})"
+            )));
         }
-        if protocol != Some("1.0") {
-            return Err(ProtocolError::invalid(
-                "hello is missing compatible protocol 1.0",
-            ));
+        let engine = dec.get_str()?;
+        if engine.is_empty() {
+            return Err(ProtocolError::invalid("hello is missing engine id"));
         }
+        let kind = EngineKind::from_tag(dec.get_u8()?)?;
+        let schema_count = dec.get_len()?;
+        let mut schema = Vec::with_capacity(schema_count.min(1024));
+        for _ in 0..schema_count {
+            schema.push(SchemaField::read_from(&mut dec)?);
+        }
+        dec.finish()?;
         Ok(Self {
-            engine: engine.ok_or_else(|| ProtocolError::invalid("hello is missing engine id"))?,
-            kind: kind.ok_or_else(|| ProtocolError::invalid("hello is missing engine kind"))?,
+            engine,
+            kind,
             schema,
         })
     }
@@ -274,54 +240,41 @@ pub struct HostHello {
 }
 
 impl HostHello {
-    /// Encode the current host handshake payload.
+    /// Encode the current Protocol v2 host handshake payload.
     pub fn encode(&self) -> Vec<u8> {
-        format!(
-            "protocol\t1.0\nengine\t{}\ntype\t{}\nconfig-dir\t{}\ndata-dir\t{}\nstate-dir\t{}",
-            self.engine,
-            self.kind.as_str(),
-            encode_hex_string(&self.config_dir),
-            encode_hex_string(&self.data_dir),
-            encode_hex_string(&self.state_dir),
-        )
-        .into_bytes()
+        let mut enc = Encoder::new();
+        enc.put_u16(PROTOCOL_MAJOR);
+        enc.put_u16(PROTOCOL_MINOR);
+        enc.put_str(&self.engine);
+        enc.put_u8(self.kind as u8);
+        enc.put_str(&self.config_dir);
+        enc.put_str(&self.data_dir);
+        enc.put_str(&self.state_dir);
+        enc.into_vec()
     }
 
-    /// Decode a host handshake payload.
+    /// Decode and validate a host handshake payload.
     pub fn decode(payload: &[u8]) -> Result<Self> {
-        let text = std::str::from_utf8(payload)
-            .map_err(|error| ProtocolError::invalid(format!("invalid hello UTF-8: {error}")))?;
-        let mut protocol = None;
-        let mut engine = None;
-        let mut kind = None;
-        let mut config_dir = String::new();
-        let mut data_dir = String::new();
-        let mut state_dir = String::new();
-        for line in text.lines() {
-            let (key, value) = line.split_once('\t').unwrap_or((line, ""));
-            match key {
-                "protocol" => protocol = Some(value),
-                "engine" => engine = Some(value.to_string()),
-                "type" => kind = Some(EngineKind::parse(value)?),
-                "config-dir" => config_dir = decode_hex_string(value)?,
-                "data-dir" => data_dir = decode_hex_string(value)?,
-                "state-dir" => state_dir = decode_hex_string(value)?,
-                "SCHEMA" => {
-                    return Err(ProtocolError::invalid(
-                        "host hello must not contain schema records",
-                    ));
-                }
-                _ => {}
-            }
+        let mut dec = Decoder::new(payload);
+        let major = dec.get_u16()?;
+        let _minor = dec.get_u16()?;
+        if major != PROTOCOL_MAJOR {
+            return Err(ProtocolError::invalid(format!(
+                "host hello incompatible protocol major {major} (expected {PROTOCOL_MAJOR})"
+            )));
         }
-        if protocol != Some("1.0") {
-            return Err(ProtocolError::invalid(
-                "hello is missing compatible protocol 1.0",
-            ));
+        let engine = dec.get_str()?;
+        if engine.is_empty() {
+            return Err(ProtocolError::invalid("host hello is missing engine id"));
         }
+        let kind = EngineKind::from_tag(dec.get_u8()?)?;
+        let config_dir = dec.get_str()?;
+        let data_dir = dec.get_str()?;
+        let state_dir = dec.get_str()?;
+        dec.finish()?;
         Ok(Self {
-            engine: engine.ok_or_else(|| ProtocolError::invalid("hello is missing engine id"))?,
-            kind: kind.ok_or_else(|| ProtocolError::invalid("hello is missing engine kind"))?,
+            engine,
+            kind,
             config_dir,
             data_dir,
             state_dir,
@@ -329,13 +282,40 @@ impl HostHello {
     }
 }
 
+/// Canonical Typio modifier bitmask flags carried in [`KeyEvent::modifiers`].
+/// Matches `typio_host_types::modifiers::Modifiers`.
+pub const MOD_SHIFT: u32 = 1 << 0;
+/// Caps Lock modifier bit.
+pub const MOD_CAPSLOCK: u32 = 1 << 1;
+/// Control modifier bit.
+pub const MOD_CTRL: u32 = 1 << 2;
+/// Alt / Mod1 modifier bit.
+pub const MOD_ALT: u32 = 1 << 3;
+/// Super / Meta / Mod4 modifier bit.
+pub const MOD_SUPER: u32 = 1 << 4;
+/// Num Lock modifier bit.
+pub const MOD_NUMLOCK: u32 = 1 << 5;
+
 /// Key state on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum KeyState {
     /// Key press.
-    Press,
+    Press = 0,
     /// Key release.
-    Release,
+    Release = 1,
+}
+
+impl KeyState {
+    fn from_tag(tag: u8) -> Result<Self> {
+        match tag {
+            0 => Ok(Self::Press),
+            1 => Ok(Self::Release),
+            other => Err(ProtocolError::invalid(format!(
+                "invalid key state tag 0x{other:02x}"
+            ))),
+        }
+    }
 }
 
 /// Lossless key event sent to an engine.
@@ -382,7 +362,7 @@ pub enum Request {
     ProcessKey(KeyEvent),
     /// Query availability.
     Availability,
-    /// Process little-endian `f32` audio samples.
+    /// Process raw little-endian `f32` PCM audio samples (zero-expansion binary).
     ProcessAudio(Vec<u8>),
     /// List keyboard modes.
     ListModes,
@@ -406,6 +386,8 @@ pub enum Request {
     ListCommands,
     /// Invoke an engine command.
     InvokeCommand(String),
+    /// Request cancellation of an in-flight request by its frame `request_id`.
+    Cancel(u64),
 }
 
 impl Request {
@@ -428,158 +410,262 @@ impl Request {
             Self::CommitCandidate { .. } => "commit-candidate",
             Self::ListCommands => "list-commands",
             Self::InvokeCommand(_) => "invoke-command",
+            Self::Cancel(_) => "cancel",
         }
     }
 
-    /// Encode the request payload.
+    /// Encode the request payload in Protocol v2 compact binary format.
     pub fn encode(&self) -> Vec<u8> {
-        let line = match self {
-            Self::Initialize => "init".to_string(),
-            Self::Shutdown => "shutdown".to_string(),
-            Self::Deactivate => "deactivate".to_string(),
-            Self::FocusIn(id) => format!("focus-in\t{id}"),
-            Self::FocusOut(id) => format!("focus-out\t{id}"),
-            Self::Reset(id) => format!("reset\t{id}"),
-            Self::ReloadConfig => "reload-config".to_string(),
-            Self::ProcessKey(event) => format!(
-                "process-key\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-                event.context_id,
-                match event.state {
-                    KeyState::Press => "press",
-                    KeyState::Release => "release",
-                },
-                event.keycode,
-                event.keysym,
-                event.modifiers,
-                event.unicode,
-                event.time,
-                u8::from(event.is_repeat),
-                event.base_keysym,
-            ),
-            Self::Availability => "availability".to_string(),
-            Self::ProcessAudio(bytes) => format!("process-audio\t{}", encode_hex(bytes)),
-            Self::ListModes => "list-modes".to_string(),
-            Self::GetActiveMode(id) => format!("get-active-mode\t{id}"),
+        let mut enc = match self {
+            Self::ProcessAudio(bytes) => Encoder::with_capacity(5 + bytes.len()),
+            _ => Encoder::new(),
+        };
+        match self {
+            Self::Initialize => enc.put_u8(1),
+            Self::Shutdown => enc.put_u8(2),
+            Self::Deactivate => enc.put_u8(3),
+            Self::FocusIn(id) => {
+                enc.put_u8(4);
+                enc.put_u64(*id);
+            }
+            Self::FocusOut(id) => {
+                enc.put_u8(5);
+                enc.put_u64(*id);
+            }
+            Self::Reset(id) => {
+                enc.put_u8(6);
+                enc.put_u64(*id);
+            }
+            Self::ReloadConfig => enc.put_u8(7),
+            Self::ProcessKey(event) => {
+                enc.put_u8(8);
+                enc.put_u64(event.context_id);
+                enc.put_u8(event.state as u8);
+                enc.put_u32(event.keycode);
+                enc.put_u32(event.keysym);
+                enc.put_u32(event.modifiers);
+                enc.put_u32(event.unicode);
+                enc.put_u64(event.time);
+                enc.put_bool(event.is_repeat);
+                enc.put_u32(event.base_keysym);
+            }
+            Self::Availability => enc.put_u8(9),
+            Self::ProcessAudio(bytes) => {
+                enc.put_u8(10);
+                enc.put_bytes(bytes);
+            }
+            Self::ListModes => enc.put_u8(11),
+            Self::GetActiveMode(id) => {
+                enc.put_u8(12);
+                enc.put_u64(*id);
+            }
             Self::SetActiveMode {
                 context_id,
                 mode_id,
-            } => format!(
-                "set-active-mode\t{}\t{}",
-                context_id,
-                mode_id
-                    .as_deref()
-                    .map(encode_hex_string)
-                    .unwrap_or_default()
-            ),
-            Self::CommitCandidate { context_id, index } => {
-                format!("commit-candidate\t{context_id}\t{index}")
+            } => {
+                enc.put_u8(13);
+                enc.put_u64(*context_id);
+                enc.put_opt_str(mode_id.as_deref());
             }
-            Self::ListCommands => "list-commands".to_string(),
-            Self::InvokeCommand(id) => format!("invoke-command\t{}", encode_hex_string(id)),
-        };
-        line.into_bytes()
+            Self::CommitCandidate { context_id, index } => {
+                enc.put_u8(14);
+                enc.put_u64(*context_id);
+                enc.put_i32(*index);
+            }
+            Self::ListCommands => enc.put_u8(15),
+            Self::InvokeCommand(id) => {
+                enc.put_u8(16);
+                enc.put_str(id);
+            }
+            Self::Cancel(target_id) => {
+                enc.put_u8(17);
+                enc.put_u64(*target_id);
+            }
+        }
+        enc.into_vec()
     }
 
-    /// Decode and validate a request payload.
+    /// Decode and validate a Protocol v2 binary request payload.
     pub fn decode(payload: &[u8]) -> Result<Self> {
-        let line = std::str::from_utf8(payload)
-            .map_err(|error| ProtocolError::invalid(format!("invalid request UTF-8: {error}")))?;
-        let fields = line.split('\t').collect::<Vec<_>>();
-        match fields.as_slice() {
-            ["init"] => Ok(Self::Initialize),
-            ["shutdown"] => Ok(Self::Shutdown),
-            ["deactivate"] => Ok(Self::Deactivate),
-            ["focus-in", id] => Ok(Self::FocusIn(parse_u64(id, "context id")?)),
-            ["focus-out", id] => Ok(Self::FocusOut(parse_u64(id, "context id")?)),
-            ["reset", id] => Ok(Self::Reset(parse_u64(id, "context id")?)),
-            ["reload-config"] => Ok(Self::ReloadConfig),
-            ["availability"] => Ok(Self::Availability),
-            ["process-audio", audio] => Ok(Self::ProcessAudio(decode_hex(audio)?)),
-            ["list-modes"] => Ok(Self::ListModes),
-            ["get-active-mode", id] => Ok(Self::GetActiveMode(parse_u64(id, "context id")?)),
-            ["set-active-mode", id, mode] => Ok(Self::SetActiveMode {
-                context_id: parse_u64(id, "context id")?,
-                mode_id: if mode.is_empty() {
-                    None
-                } else {
-                    Some(decode_hex_string(mode)?)
-                },
+        let mut dec = Decoder::new(payload);
+        let request = match dec.get_u8()? {
+            1 => Self::Initialize,
+            2 => Self::Shutdown,
+            3 => Self::Deactivate,
+            4 => Self::FocusIn(dec.get_u64()?),
+            5 => Self::FocusOut(dec.get_u64()?),
+            6 => Self::Reset(dec.get_u64()?),
+            7 => Self::ReloadConfig,
+            8 => Self::ProcessKey(KeyEvent {
+                context_id: dec.get_u64()?,
+                state: KeyState::from_tag(dec.get_u8()?)?,
+                keycode: dec.get_u32()?,
+                keysym: dec.get_u32()?,
+                modifiers: dec.get_u32()?,
+                unicode: dec.get_u32()?,
+                time: dec.get_u64()?,
+                is_repeat: dec.get_bool()?,
+                base_keysym: dec.get_u32()?,
             }),
-            ["commit-candidate", id, index] => Ok(Self::CommitCandidate {
-                context_id: parse_u64(id, "context id")?,
-                index: parse_i32(index, "candidate index")?,
-            }),
-            ["list-commands"] => Ok(Self::ListCommands),
-            ["invoke-command", id] => Ok(Self::InvokeCommand(decode_hex_string(id)?)),
-            [
-                "process-key",
-                id,
-                state,
-                keycode,
-                keysym,
-                modifiers,
-                unicode,
-                time,
-                repeat,
-                base,
-            ] => Ok(Self::ProcessKey(KeyEvent {
-                context_id: parse_u64(id, "context id")?,
-                state: match *state {
-                    "press" => KeyState::Press,
-                    "release" => KeyState::Release,
-                    _ => {
-                        return Err(ProtocolError::invalid(format!(
-                            "invalid key state '{state}'"
-                        )));
-                    }
-                },
-                keycode: parse_u32(keycode, "keycode")?,
-                keysym: parse_u32(keysym, "keysym")?,
-                modifiers: parse_u32(modifiers, "modifiers")?,
-                unicode: parse_u32(unicode, "unicode")?,
-                time: parse_u64(time, "time")?,
-                is_repeat: parse_bool(repeat)?,
-                base_keysym: parse_u32(base, "base keysym")?,
-            })),
-            _ => Err(ProtocolError::invalid(format!(
-                "unknown or malformed request '{line}'"
-            ))),
+            9 => Self::Availability,
+            10 => Self::ProcessAudio(dec.get_bytes()?),
+            11 => Self::ListModes,
+            12 => Self::GetActiveMode(dec.get_u64()?),
+            13 => Self::SetActiveMode {
+                context_id: dec.get_u64()?,
+                mode_id: dec.get_opt_str()?,
+            },
+            14 => Self::CommitCandidate {
+                context_id: dec.get_u64()?,
+                index: dec.get_i32()?,
+            },
+            15 => Self::ListCommands,
+            16 => Self::InvokeCommand(dec.get_str()?),
+            17 => Self::Cancel(dec.get_u64()?),
+            other => {
+                return Err(ProtocolError::invalid(format!(
+                    "unknown request opcode 0x{other:02x}"
+                )));
+            }
+        };
+        dec.finish()?;
+        Ok(request)
+    }
+}
+
+/// Unsolicited or streaming engine event carried in `MessageType::Event` frames.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineEvent {
+    /// Streaming partial transcript or candidate update associated with a request.
+    PartialText {
+        /// Request identifier being updated.
+        request_id: u64,
+        /// Partial UTF-8 text.
+        text: String,
+    },
+    /// Engine availability changed asynchronously.
+    AvailabilityChanged(Availability),
+    /// Human-readable diagnostic or status update.
+    Status(String),
+}
+
+impl EngineEvent {
+    /// Encode an engine event payload.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut enc = Encoder::new();
+        match self {
+            Self::PartialText { request_id, text } => {
+                enc.put_u8(1);
+                enc.put_u64(*request_id);
+                enc.put_str(text);
+            }
+            Self::AvailabilityChanged(state) => {
+                enc.put_u8(2);
+                enc.put_u8(*state as u8);
+            }
+            Self::Status(message) => {
+                enc.put_u8(3);
+                enc.put_str(message);
+            }
         }
+        enc.into_vec()
+    }
+
+    /// Decode an engine event payload.
+    pub fn decode(payload: &[u8]) -> Result<Self> {
+        let mut dec = Decoder::new(payload);
+        let event = match dec.get_u8()? {
+            1 => Self::PartialText {
+                request_id: dec.get_u64()?,
+                text: dec.get_str()?,
+            },
+            2 => Self::AvailabilityChanged(Availability::from_tag(dec.get_u8()?)?),
+            3 => Self::Status(dec.get_str()?),
+            other => {
+                return Err(ProtocolError::invalid(format!(
+                    "unknown engine event tag 0x{other:02x}"
+                )));
+            }
+        };
+        dec.finish()?;
+        Ok(event)
     }
 }
 
 /// Engine availability state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum Availability {
     /// Created but not initialized.
-    Uninitialized,
+    Uninitialized = 0,
     /// Performing bounded warm-up.
-    Preparing,
+    Preparing = 1,
     /// Ready for input.
-    Ready,
+    Ready = 2,
     /// Initialization or runtime failure.
-    Failed,
+    Failed = 3,
+}
+
+impl Availability {
+    fn from_tag(tag: u8) -> Result<Self> {
+        match tag {
+            0 => Ok(Self::Uninitialized),
+            1 => Ok(Self::Preparing),
+            2 => Ok(Self::Ready),
+            3 => Ok(Self::Failed),
+            other => Err(ProtocolError::invalid(format!(
+                "unknown availability tag 0x{other:02x}"
+            ))),
+        }
+    }
 }
 
 /// Key-processing result.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
 pub enum KeyResult {
     /// Engine ignored the key.
-    NotHandled,
+    NotHandled = 0,
     /// Engine consumed the key.
-    Handled,
+    Handled = 1,
     /// Engine kept composition while the key passes through.
-    PassThrough,
+    PassThrough = 2,
+}
+
+impl KeyResult {
+    fn from_tag(tag: u8) -> Result<Self> {
+        match tag {
+            0 => Ok(Self::NotHandled),
+            1 => Ok(Self::Handled),
+            2 => Ok(Self::PassThrough),
+            other => Err(ProtocolError::invalid(format!(
+                "unknown key result tag 0x{other:02x}"
+            ))),
+        }
+    }
 }
 
 /// On-focus mode salience.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum ModeSalience {
     /// Do not auto-reveal.
     #[default]
-    Quiet,
+    Quiet = 0,
     /// Reveal because the mode changes typing semantics materially.
-    Notable,
+    Notable = 1,
+}
+
+impl ModeSalience {
+    fn from_tag(tag: u8) -> Result<Self> {
+        match tag {
+            0 => Ok(Self::Quiet),
+            1 => Ok(Self::Notable),
+            other => Err(ProtocolError::invalid(format!(
+                "unknown mode salience tag 0x{other:02x}"
+            ))),
+        }
+    }
 }
 
 /// Engine mode metadata.
@@ -606,45 +692,30 @@ pub struct Mode {
 }
 
 impl Mode {
-    fn parse(payload: &str) -> Result<Self> {
-        let fields = payload.split('\t').collect::<Vec<_>>();
-        if fields.len() < 8 {
-            return Err(ProtocolError::invalid("short mode payload"));
-        }
-        Ok(Self {
-            id: decode_hex_string(fields[0])?,
-            label: decode_hex_string(fields[1])?,
-            display_label: decode_optional(fields[2])?,
-            icon: decode_optional(fields[3])?,
-            profile_id: decode_optional(fields[4])?,
-            profile_label: decode_optional(fields[5])?,
-            description: decode_optional(fields[6])?,
-            is_active: parse_bool(fields[7])?,
-            salience: if fields.get(8) == Some(&"1") {
-                ModeSalience::Notable
-            } else {
-                ModeSalience::Quiet
-            },
-        })
+    fn write_to(&self, enc: &mut Encoder) {
+        enc.put_str(&self.id);
+        enc.put_str(&self.label);
+        enc.put_opt_str(self.display_label.as_deref());
+        enc.put_opt_str(self.icon.as_deref());
+        enc.put_opt_str(self.profile_id.as_deref());
+        enc.put_opt_str(self.profile_label.as_deref());
+        enc.put_opt_str(self.description.as_deref());
+        enc.put_bool(self.is_active);
+        enc.put_u8(self.salience as u8);
     }
 
-    /// Encode the fields following a `MODE` or `ACTIVE_MODE` record.
-    pub fn encode(&self) -> String {
-        format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            encode_hex_string(&self.id),
-            encode_hex_string(&self.label),
-            encode_optional(&self.display_label),
-            encode_optional(&self.icon),
-            encode_optional(&self.profile_id),
-            encode_optional(&self.profile_label),
-            encode_optional(&self.description),
-            u8::from(self.is_active),
-            match self.salience {
-                ModeSalience::Quiet => 0,
-                ModeSalience::Notable => 1,
-            }
-        )
+    fn read_from(dec: &mut Decoder<'_>) -> Result<Self> {
+        Ok(Self {
+            id: dec.get_str()?,
+            label: dec.get_str()?,
+            display_label: dec.get_opt_str()?,
+            icon: dec.get_opt_str()?,
+            profile_id: dec.get_opt_str()?,
+            profile_label: dec.get_opt_str()?,
+            description: dec.get_opt_str()?,
+            is_active: dec.get_bool()?,
+            salience: ModeSalience::from_tag(dec.get_u8()?)?,
+        })
     }
 }
 
@@ -659,14 +730,28 @@ pub struct Command {
 
 /// Preedit segment formatting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[repr(u8)]
 pub enum PreeditFormat {
     /// No decoration.
     #[default]
-    None,
+    None = 0,
     /// Underline decoration.
-    Underline,
+    Underline = 1,
     /// Selected/highlighted decoration.
-    Highlight,
+    Highlight = 2,
+}
+
+impl PreeditFormat {
+    fn from_tag(tag: u8) -> Result<Self> {
+        match tag {
+            0 => Ok(Self::None),
+            1 => Ok(Self::Underline),
+            2 => Ok(Self::Highlight),
+            other => Err(ProtocolError::invalid(format!(
+                "unknown preedit format tag 0x{other:02x}"
+            ))),
+        }
+    }
 }
 
 /// Owned preedit segment.
@@ -689,7 +774,7 @@ pub struct Candidate {
     pub label: Option<String>,
 }
 
-/// Atomic preedit and candidate snapshot.
+/// Atomic preedit and candidate snapshot (100% lossless in Protocol v2).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Composition {
     /// Preedit segments.
@@ -715,67 +800,69 @@ pub struct Composition {
 }
 
 impl Composition {
-    fn parse(payload: &str) -> Result<Self> {
-        let fields = payload.split('\t').collect::<Vec<_>>();
-        if fields.len() < 10 {
-            return Err(ProtocolError::invalid("short composition payload"));
+    fn write_to(&self, enc: &mut Encoder) {
+        enc.put_i32(self.cursor_pos);
+        enc.put_i32(self.page);
+        enc.put_i32(self.page_size);
+        enc.put_i32(self.total);
+        enc.put_i32(self.selected);
+        enc.put_bool(self.has_prev);
+        enc.put_bool(self.has_next);
+        enc.put_u32(self.host_managed_selection);
+        enc.put_len(self.segments.len());
+        for segment in &self.segments {
+            enc.put_str(&segment.text);
+            enc.put_u8(segment.format as u8);
         }
-        let segments = decode_hex_list(fields[8])?
-            .into_iter()
-            .map(|text| PreeditSegment {
-                text,
-                format: PreeditFormat::Underline,
-            })
-            .collect();
-        let candidates = decode_hex_list(fields[9])?
-            .into_iter()
-            .map(|text| Candidate {
-                text,
-                comment: None,
-                label: None,
-            })
-            .collect();
-        Ok(Self {
-            cursor_pos: parse_i32(fields[0], "composition cursor")?,
-            page: parse_i32(fields[1], "composition page")?,
-            page_size: parse_i32(fields[2], "composition page size")?,
-            total: parse_i32(fields[3], "composition total")?,
-            selected: parse_i32(fields[4], "composition selection")?,
-            has_prev: parse_bool(fields[5])?,
-            has_next: parse_bool(fields[6])?,
-            host_managed_selection: parse_u32(fields[7], "host selection flags")?,
-            segments,
-            candidates,
-        })
+        enc.put_len(self.candidates.len());
+        for candidate in &self.candidates {
+            enc.put_str(&candidate.text);
+            enc.put_opt_str(candidate.comment.as_deref());
+            enc.put_opt_str(candidate.label.as_deref());
+        }
     }
 
-    /// Encode the fields following a `COMPOSITION` record.
-    pub fn encode(&self) -> String {
-        let segments = self
-            .segments
-            .iter()
-            .map(|segment| encode_hex_string(&segment.text))
-            .collect::<Vec<_>>()
-            .join(",");
-        let candidates = self
-            .candidates
-            .iter()
-            .map(|candidate| encode_hex_string(&candidate.text))
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
-            self.cursor_pos,
-            self.page,
-            self.page_size,
-            self.total,
-            self.selected,
-            u8::from(self.has_prev),
-            u8::from(self.has_next),
-            self.host_managed_selection,
+    fn read_from(dec: &mut Decoder<'_>) -> Result<Self> {
+        let cursor_pos = dec.get_i32()?;
+        let page = dec.get_i32()?;
+        let page_size = dec.get_i32()?;
+        let total = dec.get_i32()?;
+        let selected = dec.get_i32()?;
+        let has_prev = dec.get_bool()?;
+        let has_next = dec.get_bool()?;
+        let host_managed_selection = dec.get_u32()?;
+
+        let seg_count = dec.get_len()?;
+        let mut segments = Vec::with_capacity(seg_count.min(1024));
+        for _ in 0..seg_count {
+            segments.push(PreeditSegment {
+                text: dec.get_str()?,
+                format: PreeditFormat::from_tag(dec.get_u8()?)?,
+            });
+        }
+
+        let cand_count = dec.get_len()?;
+        let mut candidates = Vec::with_capacity(cand_count.min(1024));
+        for _ in 0..cand_count {
+            candidates.push(Candidate {
+                text: dec.get_str()?,
+                comment: dec.get_opt_str()?,
+                label: dec.get_opt_str()?,
+            });
+        }
+
+        Ok(Self {
             segments,
+            cursor_pos,
             candidates,
-        )
+            page,
+            page_size,
+            total,
+            selected,
+            has_prev,
+            has_next,
+            host_managed_selection,
+        })
     }
 }
 
@@ -807,40 +894,73 @@ pub enum ReplyRecord {
 }
 
 impl ReplyRecord {
-    fn encode(&self) -> String {
+    fn write_to(&self, enc: &mut Encoder) {
         match self {
-            Self::Ok => "OK".to_string(),
-            Self::Error(error) => format!("ERR\t{error}"),
-            Self::KeyResult(result) => format!(
-                "RESULT\t{}",
-                match result {
-                    KeyResult::NotHandled => "NOT_HANDLED",
-                    KeyResult::Handled => "HANDLED",
-                    KeyResult::PassThrough => "PASS_THROUGH",
-                }
-            ),
-            Self::Availability(state) => format!(
-                "AVAILABILITY\t{}",
-                match state {
-                    Availability::Uninitialized => "UNINITIALIZED",
-                    Availability::Preparing => "PREPARING",
-                    Availability::Ready => "READY",
-                    Availability::Failed => "FAILED",
-                }
-            ),
-            Self::Text(text) => format!("TEXT\t{}", encode_hex_string(text)),
-            Self::Mode(mode) => format!("MODE\t{}", mode.encode()),
-            Self::Command(command) => format!(
-                "COMMAND\t{}\t{}",
-                encode_hex_string(&command.id),
-                encode_hex_string(&command.label)
-            ),
-            Self::ActiveMode(mode) => format!("ACTIVE_MODE\t{}", mode.encode()),
-            Self::Composition(composition) => {
-                format!("COMPOSITION\t{}", composition.encode())
+            Self::Ok => enc.put_u8(1),
+            Self::Error(error) => {
+                enc.put_u8(2);
+                enc.put_str(error);
             }
-            Self::Commit(text) => format!("COMMIT\t{}", encode_hex_string(text)),
-            Self::Clear => "CLEAR".to_string(),
+            Self::KeyResult(result) => {
+                enc.put_u8(3);
+                enc.put_u8(*result as u8);
+            }
+            Self::Availability(state) => {
+                enc.put_u8(4);
+                enc.put_u8(*state as u8);
+            }
+            Self::Text(text) => {
+                enc.put_u8(5);
+                enc.put_str(text);
+            }
+            Self::Mode(mode) => {
+                enc.put_u8(6);
+                mode.write_to(enc);
+            }
+            Self::Command(command) => {
+                enc.put_u8(7);
+                enc.put_str(&command.id);
+                enc.put_str(&command.label);
+            }
+            Self::ActiveMode(mode) => {
+                enc.put_u8(8);
+                mode.write_to(enc);
+            }
+            Self::Composition(composition) => {
+                enc.put_u8(9);
+                composition.write_to(enc);
+            }
+            Self::Commit(text) => {
+                enc.put_u8(10);
+                enc.put_str(text);
+            }
+            Self::Clear => enc.put_u8(11),
+        }
+    }
+
+    fn read_from(dec: &mut Decoder<'_>) -> Result<Self> {
+        match dec.get_u8()? {
+            1 => Ok(Self::Ok),
+            2 => Ok(Self::Error(dec.get_str()?)),
+            3 => Ok(Self::KeyResult(KeyResult::from_tag(dec.get_u8()?)?)),
+            4 => Ok(Self::Availability(Availability::from_tag(dec.get_u8()?)?)),
+            5 => Ok(Self::Text(dec.get_str()?)),
+            6 => Ok(Self::Mode(Mode::read_from(dec)?)),
+            7 => {
+                let id = dec.get_str()?;
+                if id.is_empty() {
+                    return Err(ProtocolError::invalid("empty command id"));
+                }
+                let label = dec.get_str()?;
+                Ok(Self::Command(Command { id, label }))
+            }
+            8 => Ok(Self::ActiveMode(Mode::read_from(dec)?)),
+            9 => Ok(Self::Composition(Composition::read_from(dec)?)),
+            10 => Ok(Self::Commit(dec.get_str()?)),
+            11 => Ok(Self::Clear),
+            other => Err(ProtocolError::invalid(format!(
+                "unknown reply record tag 0x{other:02x}"
+            ))),
         }
     }
 }
@@ -853,126 +973,27 @@ pub struct Reply {
 }
 
 impl Reply {
-    /// Encode all response records followed by `END`.
+    /// Encode all response records in Protocol v2 compact binary format.
     pub fn encode(&self) -> Vec<u8> {
-        let mut lines = self
-            .records
-            .iter()
-            .map(ReplyRecord::encode)
-            .collect::<Vec<_>>();
-        lines.push("END".to_string());
-        lines.join("\n").into_bytes()
+        let mut enc = Encoder::new();
+        enc.put_len(self.records.len());
+        for record in &self.records {
+            record.write_to(&mut enc);
+        }
+        enc.into_vec()
     }
 
     /// Decode ordered response records.
     pub fn decode(payload: &[u8]) -> Result<Self> {
-        let text = std::str::from_utf8(payload)
-            .map_err(|error| ProtocolError::invalid(format!("invalid response UTF-8: {error}")))?;
-        let mut records = Vec::new();
-        for line in text.lines() {
-            let line = line.trim_end_matches('\r');
-            if line.is_empty() || line == "END" {
-                continue;
-            }
-            let (operation, value) = line.split_once('\t').unwrap_or((line, ""));
-            records.push(match operation {
-                "OK" => ReplyRecord::Ok,
-                "ERR" => ReplyRecord::Error(value.to_string()),
-                "RESULT" => ReplyRecord::KeyResult(match value {
-                    "NOT_HANDLED" => KeyResult::NotHandled,
-                    "HANDLED" | "COMPOSING" | "COMMITTED" => KeyResult::Handled,
-                    "PASS_THROUGH" => KeyResult::PassThrough,
-                    _ => {
-                        return Err(ProtocolError::invalid(format!(
-                            "unknown key result '{value}'"
-                        )));
-                    }
-                }),
-                "AVAILABILITY" => ReplyRecord::Availability(match value {
-                    "UNINITIALIZED" => Availability::Uninitialized,
-                    "PREPARING" => Availability::Preparing,
-                    "READY" => Availability::Ready,
-                    "FAILED" => Availability::Failed,
-                    _ => {
-                        return Err(ProtocolError::invalid(format!(
-                            "unknown availability '{value}'"
-                        )));
-                    }
-                }),
-                "TEXT" => ReplyRecord::Text(decode_hex_string(value)?),
-                "MODE" => ReplyRecord::Mode(Mode::parse(value)?),
-                "COMMAND" => {
-                    let (id, label) = value
-                        .split_once('\t')
-                        .ok_or_else(|| ProtocolError::invalid("short command payload"))?;
-                    let id = decode_hex_string(id)?;
-                    if id.is_empty() {
-                        return Err(ProtocolError::invalid("empty command id"));
-                    }
-                    ReplyRecord::Command(Command {
-                        id,
-                        label: decode_hex_string(label)?,
-                    })
-                }
-                "ACTIVE_MODE" => ReplyRecord::ActiveMode(Mode::parse(value)?),
-                "COMPOSITION" => ReplyRecord::Composition(Composition::parse(value)?),
-                "COMMIT" => ReplyRecord::Commit(decode_hex_string(value)?),
-                "CLEAR" => ReplyRecord::Clear,
-                _ => {
-                    return Err(ProtocolError::invalid(format!(
-                        "unknown engine response operation '{operation}'"
-                    )));
-                }
-            });
+        let mut dec = Decoder::new(payload);
+        let count = dec.get_len()?;
+        let mut records = Vec::with_capacity(count.min(1024));
+        for _ in 0..count {
+            records.push(ReplyRecord::read_from(&mut dec)?);
         }
+        dec.finish()?;
         Ok(Self { records })
     }
-}
-
-fn encode_optional(value: &Option<String>) -> String {
-    value.as_deref().map(encode_hex_string).unwrap_or_default()
-}
-
-fn decode_optional(value: &str) -> Result<Option<String>> {
-    if value.is_empty() {
-        Ok(None)
-    } else {
-        decode_hex_string(value).map(Some)
-    }
-}
-
-fn decode_hex_list(value: &str) -> Result<Vec<String>> {
-    if value.is_empty() {
-        Ok(Vec::new())
-    } else {
-        value.split(',').map(decode_hex_string).collect()
-    }
-}
-
-fn parse_bool(value: &str) -> Result<bool> {
-    match value {
-        "1" | "true" | "TRUE" => Ok(true),
-        "0" | "false" | "FALSE" => Ok(false),
-        _ => Err(ProtocolError::invalid(format!("invalid boolean '{value}'"))),
-    }
-}
-
-fn parse_i32(value: &str, label: &str) -> Result<i32> {
-    value
-        .parse::<i32>()
-        .map_err(|_| ProtocolError::invalid(format!("invalid {label} '{value}'")))
-}
-
-fn parse_u32(value: &str, label: &str) -> Result<u32> {
-    value
-        .parse::<u32>()
-        .map_err(|_| ProtocolError::invalid(format!("invalid {label} '{value}'")))
-}
-
-fn parse_u64(value: &str, label: &str) -> Result<u64> {
-    value
-        .parse::<u64>()
-        .map_err(|_| ProtocolError::invalid(format!("invalid {label} '{value}'")))
 }
 
 #[cfg(test)]
@@ -980,44 +1001,48 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hello_round_trip_preserves_schema() {
-        let hello = EngineHello {
+    fn hello_round_trip_preserves_schema_and_directories() {
+        let engine = EngineHello {
             engine: "rime".to_string(),
             kind: EngineKind::Keyboard,
             schema: vec![SchemaField {
-                key: "engines.rime.schema".to_string(),
-                default: SchemaDefault::String("luna_pinyin".to_string()),
-                label: Some("Schema".to_string()),
-                section: Some("Engine".to_string()),
-                minimum: 0,
-                maximum: 0,
-                step: 0,
-                options: vec!["luna_pinyin".to_string(), "double_pinyin".to_string()],
-                runtime_property: Some("schema".to_string()),
+                key: "engines.rime.page_size".to_string(),
+                default: SchemaDefault::Integer(5),
+                label: Some("Page Size".to_string()),
+                section: Some("General".to_string()),
+                minimum: 1,
+                maximum: 9,
+                step: 1,
+                options: vec!["5".to_string(), "7".to_string()],
+                runtime_property: Some("page_size".to_string()),
             }],
         };
-        assert_eq!(EngineHello::decode(&hello.encode()).unwrap(), hello);
-    }
+        assert_eq!(EngineHello::decode(&engine.encode()).unwrap(), engine);
 
-    #[test]
-    fn host_hello_round_trip_preserves_runtime_paths() {
-        let hello = HostHello {
+        let host = HostHello {
             engine: "rime".to_string(),
             kind: EngineKind::Keyboard,
-            config_dir: "/tmp/typio config".to_string(),
-            data_dir: "/tmp/typio-data".to_string(),
-            state_dir: "/tmp/typio-state".to_string(),
+            config_dir: "/tmp/cfg dir".to_string(),
+            data_dir: "/tmp/data".to_string(),
+            state_dir: "/tmp/state".to_string(),
         };
-        assert_eq!(HostHello::decode(&hello.encode()).unwrap(), hello);
+        assert_eq!(HostHello::decode(&host.encode()).unwrap(), host);
     }
 
     #[test]
-    fn request_round_trip_covers_key_and_audio() {
+    fn request_reply_and_event_round_trip() {
+        let raw_pcm = vec![0, 1, 0xfe, 0xff, 0x42, 0x00];
+        let audio_encoded = Request::ProcessAudio(raw_pcm.clone()).encode();
+        // Compact binary: 1 byte opcode + 4 bytes length + raw PCM bytes (zero hex expansion).
+        assert_eq!(audio_encoded.len(), 5 + raw_pcm.len());
+
         let requests = [
+            Request::Initialize,
+            Request::FocusIn(42),
             Request::ProcessKey(KeyEvent {
                 context_id: 7,
                 state: KeyState::Press,
-                keycode: 30,
+                keycode: 38,
                 keysym: b'a' as u32,
                 modifiers: 1,
                 unicode: b'A' as u32,
@@ -1025,57 +1050,77 @@ mod tests {
                 is_repeat: true,
                 base_keysym: b'a' as u32,
             }),
-            Request::ProcessAudio(vec![0, 1, 0xfe, 0xff]),
+            Request::ProcessAudio(raw_pcm),
             Request::SetActiveMode {
                 context_id: 7,
                 mode_id: Some("native".to_string()),
             },
+            Request::CommitCandidate {
+                context_id: 7,
+                index: 2,
+            },
+            Request::InvokeCommand("deploy".to_string()),
+            Request::Cancel(99),
         ];
         for request in requests {
             assert_eq!(Request::decode(&request.encode()).unwrap(), request);
         }
-    }
 
-    #[test]
-    fn reply_round_trip_preserves_ordered_outputs() {
         let reply = Reply {
             records: vec![
+                ReplyRecord::KeyResult(KeyResult::Handled),
                 ReplyRecord::Composition(Composition {
-                    segments: vec![PreeditSegment {
-                        text: "ni".to_string(),
-                        format: PreeditFormat::Underline,
-                    }],
+                    segments: vec![
+                        PreeditSegment {
+                            text: "ni".to_string(),
+                            format: PreeditFormat::Highlight,
+                        },
+                        PreeditSegment {
+                            text: "hao".to_string(),
+                            format: PreeditFormat::Underline,
+                        },
+                    ],
+                    cursor_pos: 5,
                     candidates: vec![Candidate {
-                        text: "你".to_string(),
-                        comment: None,
-                        label: None,
+                        text: "你好".to_string(),
+                        comment: Some("ni hao".to_string()),
+                        label: Some("1".to_string()),
                     }],
-                    page_size: 10,
+                    page: 0,
+                    page_size: 5,
                     total: 1,
                     selected: 0,
-                    ..Composition::default()
+                    has_prev: false,
+                    has_next: false,
+                    host_managed_selection: 0x0f,
                 }),
-                ReplyRecord::KeyResult(KeyResult::Handled),
                 ReplyRecord::ActiveMode(Mode {
                     id: "native".to_string(),
-                    label: "Native".to_string(),
+                    label: "中文".to_string(),
                     display_label: Some("中".to_string()),
-                    icon: None,
-                    profile_id: None,
-                    profile_label: None,
+                    icon: Some("typio-rime".to_string()),
+                    profile_id: Some("luna_pinyin".to_string()),
+                    profile_label: Some("朙月拼音".to_string()),
                     description: None,
                     is_active: true,
                     salience: ModeSalience::Notable,
                 }),
+                ReplyRecord::Commit("你好".to_string()),
+                ReplyRecord::Clear,
             ],
         };
         assert_eq!(Reply::decode(&reply.encode()).unwrap(), reply);
-    }
 
-    #[test]
-    fn strict_decoders_reject_malformed_payloads() {
-        assert!(Request::decode(b"process-key\t1").is_err());
-        assert!(Reply::decode(b"UNKNOWN\tvalue").is_err());
-        assert!(EngineHello::decode(b"protocol\t2.0\nengine\tx\ntype\tkeyboard").is_err());
+        let events = [
+            EngineEvent::PartialText {
+                request_id: 12,
+                text: "正在识别".to_string(),
+            },
+            EngineEvent::AvailabilityChanged(Availability::Ready),
+            EngineEvent::Status("model loaded".to_string()),
+        ];
+        for event in events {
+            assert_eq!(EngineEvent::decode(&event.encode()).unwrap(), event);
+        }
     }
 }

@@ -188,9 +188,7 @@ impl EngineLoader {
         };
 
         // Capability negotiation.
-        let required = manifest.required.clone().unwrap_or_default();
-        let optional = manifest.optional.clone().unwrap_or_default();
-        if let Err(failure) = self.caps.negotiate(&required, &optional) {
+        if let Err(failure) = self.caps.negotiate(&manifest.required, &manifest.optional) {
             return Err(LoadError::Skipped(SkipReason::MissingRequiredCapabilities(
                 failure.missing_required,
             )));
@@ -210,9 +208,9 @@ impl EngineLoader {
             )));
         }
 
-        // Register via typio-runtime's native Rust API.
+        // Register via typio-runtime's native Rust API with declarative sandbox.
         let should_probe = command_is_available(&argv[0]);
-        let mut backend = ProcessBackend::new(info, argv);
+        let mut backend = ProcessBackend::with_sandbox(info, argv, manifest.sandbox.clone());
         // Source-tree tests and manifests for optional packages may point to a
         // command that is not installed yet. Probe only concrete executables;
         // normal activation will still report a missing command if selected.
@@ -233,17 +231,14 @@ impl EngineLoader {
         }
 
         // Propagate declared languages to the registry (ADR-0031).
-        if let Some(langs) = manifest.languages.as_ref() {
-            if !langs.is_empty() {
-                // set_engine_languages is a no-op (logs a warning) if the
-                // engine is not registered — that should never happen here
-                // because we just successfully registered.
-                if let Err(err) = registry.set_engine_languages(&manifest.name, langs.clone()) {
-                    // Keep load_single atomic: callers must never observe a
-                    // half-registered engine after language propagation fails.
-                    let _ = registry.unregister(&manifest.name);
-                    return Err(LoadError::SetLanguagesFailed(err));
-                }
+        if !manifest.languages.is_empty() {
+            if let Err(err) =
+                registry.set_engine_languages(&manifest.name, manifest.languages.clone())
+            {
+                // Keep load_single atomic: callers must never observe a
+                // half-registered engine after language propagation fails.
+                let _ = registry.unregister(&manifest.name);
+                return Err(LoadError::SetLanguagesFailed(err));
             }
         }
 
@@ -267,8 +262,8 @@ impl EngineLoader {
             languages: manifest.effective_languages(),
             engine_type,
             capabilities: EngineCapabilities {
-                required: manifest.required.clone().unwrap_or_default(),
-                optional: manifest.optional.clone().unwrap_or_default(),
+                required: manifest.required.clone(),
+                optional: manifest.optional.clone(),
             },
         }
     }

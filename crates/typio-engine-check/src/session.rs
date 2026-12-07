@@ -6,10 +6,12 @@ use std::path::PathBuf;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
+use typio_engine_manifest::SandboxPolicy;
 use typio_engine_protocol::{
-    ENGINE_PROTOCOL_FD, EngineHello, EngineKind, Frame, HostHello, MessageType, Reply, Request,
-    read_frame, write_frame,
+    ENGINE_PROTOCOL_FD, EngineHello, EngineKind, Frame, HostHello, MessageType, PROTOCOL_MAJOR,
+    PROTOCOL_MINOR, Reply, Request, read_frame, write_frame,
 };
+use typio_runtime::core::engine::backend::sandbox::{PreparedSandbox, apply_in_child};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const INIT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -62,7 +64,10 @@ impl VetRuntime {
 }
 
 impl EngineSession {
-    pub(crate) fn spawn(argv: &[String]) -> Result<(Self, EngineHello), String> {
+    pub(crate) fn spawn(
+        argv: &[String],
+        sandbox_policy: &SandboxPolicy,
+    ) -> Result<(Self, EngineHello), String> {
         let executable = argv
             .first()
             .filter(|value| !value.is_empty())
@@ -74,11 +79,24 @@ impl EngineSession {
             .map_err(|error| format!("set engine channel nonblocking: {error}"))?;
         let runtime = VetRuntime::create()?;
 
+        let sandbox = PreparedSandbox::prepare(
+            executable,
+            &runtime.config_dir.to_string_lossy(),
+            &runtime.data_dir.to_string_lossy(),
+            &runtime.state_dir.to_string_lossy(),
+            sandbox_policy,
+        );
+        let ruleset_fd = sandbox.ruleset_raw_fd();
+        let max_memory_bytes = sandbox.max_memory_bytes();
+
         let engine_fd = engine_stream.as_raw_fd();
         let mut command = Command::new(executable);
         command
             .args(&argv[1..])
-            .env("TYPIO_ENGINE_PROTOCOL", "1.0")
+            .env(
+                "TYPIO_ENGINE_PROTOCOL",
+                format!("{PROTOCOL_MAJOR}.{PROTOCOL_MINOR}"),
+            )
             .env("TYPIO_ENGINE_FD", ENGINE_PROTOCOL_FD.to_string())
             .env("XDG_CONFIG_HOME", VetRuntime::xdg_home(&runtime.config_dir))
             .env("XDG_DATA_HOME", VetRuntime::xdg_home(&runtime.data_dir))
@@ -88,6 +106,9 @@ impl EngineSession {
             .stderr(Stdio::inherit());
         unsafe {
             command.pre_exec(move || {
+                // Apply the sandbox before dup2 so ENGINE_PROTOCOL_FD (fd 3) cannot
+                // clobber ruleset_fd if the kernel assigned fd 3 to the ruleset.
+                apply_in_child(ruleset_fd, max_memory_bytes)?;
                 if libc::dup2(engine_fd, ENGINE_PROTOCOL_FD) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
@@ -101,6 +122,7 @@ impl EngineSession {
         let child = command
             .spawn()
             .map_err(|error| format!("spawn {executable}: {error}"))?;
+        drop(sandbox);
         drop(engine_stream);
 
         let mut session = Self {

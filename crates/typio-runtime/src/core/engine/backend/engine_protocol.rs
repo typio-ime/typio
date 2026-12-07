@@ -1,4 +1,4 @@
-//! Typio Engine Protocol integration.
+//! Typio Engine Protocol v2 integration.
 //!
 //! The wire contract lives in the standalone `typio-engine-protocol` crate.
 //! This module only maps transport errors into the framework error domain.
@@ -7,11 +7,10 @@ use super::super::{EngineError, Result};
 use std::io::{Read, Write};
 
 pub use typio_engine_protocol::{
-    Availability, Candidate, Command, Composition, ENGINE_PROTOCOL_FD, EngineHello, EngineKind,
-    FRAME_MAGIC, Frame, HostHello, KeyEvent, KeyResult, KeyState, MAX_PAYLOAD_LEN, MessageType,
-    Mode, ModeSalience, PROTOCOL_MAJOR, PROTOCOL_MINOR, PreeditFormat, PreeditSegment, Reply,
-    ReplyRecord, Request, SchemaDefault, SchemaField, SchemaType, decode_hex, decode_hex_string,
-    encode_hex, encode_hex_string,
+    Availability, Candidate, Command, Composition, ENGINE_PROTOCOL_FD, EngineEvent, EngineHello,
+    EngineKind, FRAME_MAGIC, Frame, HostHello, KeyEvent, KeyResult, KeyState, MAX_PAYLOAD_LEN,
+    MessageType, Mode, ModeSalience, PROTOCOL_MAJOR, PROTOCOL_MINOR, PreeditFormat, PreeditSegment,
+    Reply, ReplyRecord, Request, SchemaDefault, SchemaField, SchemaType,
 };
 
 /// Read one frame and map a wire error into the framework error domain.

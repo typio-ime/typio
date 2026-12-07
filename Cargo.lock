@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "typio-daemon"
-version = "0.6.11"
+version = "0.6.12"
 dependencies = [
  "bitflags",
  "clap",
@@ -1376,6 +1376,7 @@ dependencies = [
  "tempfile",
  "typio-engine-manifest",
  "typio-engine-protocol",
+ "typio-runtime",
 ]
 
 [[package]]
@@ -1419,13 +1420,14 @@ dependencies = [
 
 [[package]]
 name = "typio-runtime"
-version = "0.6.11"
+version = "0.6.12"
 dependencies = [
  "libc",
  "log",
  "nix",
  "serde",
  "toml",
+ "typio-engine-manifest",
  "typio-engine-protocol",
  "typio-host-types",
 ]
