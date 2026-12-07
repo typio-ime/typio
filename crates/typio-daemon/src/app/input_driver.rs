@@ -138,12 +138,12 @@ impl App {
                         state.forward_key(key.time, key.keycode, key.state);
                     }
                 } else {
-                    let press_was_forwarded = state.key_is_forwarded(key.keycode);
-                    // No engine release or shortcut completion may cross an
-                    // epoch. The transport still pairs any forwarded press.
+                    // `prepare_input` already released the application's
+                    // copy of a forwarded press; routing below only informs
+                    // the host and engine. No engine release or shortcut
+                    // completion may cross an epoch.
                     if !router.owns_press(key.keycode) {
                         router.on_unowned_release(&key);
-                        state.forward_key(key.time, key.keycode, 0);
                         continue;
                     }
                     let consumed = match router.try_host_selection(&key, state, mods, now) {
@@ -158,18 +158,10 @@ impl App {
                             // "transcribing…" banner.
                             voice.stop();
                         }
-                    } else {
-                        if consumed {
-                            router.drain_commit();
-                            router.drain_composition(state, now);
-                            router.flush_pending_text_if_commit(state);
-                        }
-                        // Symmetric release: a press that went to the
-                        // app must deliver a matching release, even when
-                        // the engine consumes the release event.
-                        if press_was_forwarded || !consumed {
-                            state.forward_key(key.time, key.keycode, key.state);
-                        }
+                    } else if consumed {
+                        router.drain_commit();
+                        router.drain_composition(state, now);
+                        router.flush_pending_text_if_commit(state);
                     }
                     if router.on_release(&key) {
                         let _ = timer.stop();

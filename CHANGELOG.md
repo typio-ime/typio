@@ -5,6 +5,39 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Held-key replay after a single press.** A release now reaches the
+  application the moment it is dequeued, before the host or engine routes it.
+  Previously it waited behind the engine's `process-key` round trip, so an engine
+  stall stretched the hold the application observed past its repeat delay and it
+  typed the key again. Wireless keyboards were hit hardest because their radio
+  latency already uses up most of that delay.
+- **Engine stalls no longer block the key path on reaping.** A worker poisoned
+  by a missed key deadline is now only sent `SIGKILL` on the main thread. It is
+  reaped on a detached thread, before its replacement is spawned. Previously the
+  main loop waited for the worker to exit, which took 200 ms–1 s while the
+  worker was in uninterruptible I/O.
+- **Engines get to flush on shutdown.** The host sent `Shutdown` and then
+  killed the worker at once, so Rime's `RimeFinalize` never ran when switching
+  engines, stopping an idle engine, or exiting, and recently learned words
+  could be lost. A healthy worker now gets up to 2 s to exit by itself before
+  it is killed, off the main thread. The daemon waits for that before it exits.
+- **One worker process per engine.** A replacement worker starts only after
+  its predecessor has been reaped, including when the engine is re-activated
+  while a respawn is in flight or reloaded over TIP, so two Rime processes
+  never compete for the user-dictionary lock.
+- **Voice inference no longer stalls the main loop.** Checking whether a worker
+  was poisoned took the transport lock, which a voice inference holds for up to
+  120 s. The flag is now atomic.
+- **Failed engine respawns are retried.** A respawn that failed left the backend
+  without a worker until the engine was switched by hand, because the retry was
+  gated on a worker that no longer existed. The retry now fires once its backoff
+  expires, and a respawn thread that cannot start or dies counts as a failure
+  instead of panicking or being silently forgotten.
+
 ## [0.6.10] - 2026-11-25
 
 ### Changed

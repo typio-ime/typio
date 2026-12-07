@@ -14,7 +14,8 @@ of Wayland, panel rendering, TIP, and daemon scheduling.
 4. Focus, reset, key, audio, mode, command, availability, and reload operations
    are request/reply transactions.
 5. A deactivation request drops optional transient resources; a shutdown
-   request exits the process.
+   request exits the process. The host waits up to two seconds for that
+   exit, so an engine can flush its state, before killing the worker.
 
 Each response echoes its request id. A transport or decode error poisons the
 worker; the runtime discards it and starts a fresh process. The respawn runs
@@ -22,6 +23,13 @@ asynchronously on a detached thread and is installed by the next engine use;
 while it is in flight the backend reports no engine, so callers degrade
 gracefully (keyboard keys pass through to the application) instead of
 blocking the caller on a multi-second spawn.
+
+At most one worker process per engine is alive at a time. A replacement
+starts only after its predecessor has been reaped, including across an engine
+reload that registers a new backend, so two generations never share
+engine-owned files such as a user-dictionary lock. Workers are shut down and
+reaped off the main thread, except that the daemon waits for an engine's worker
+to finish exiting when it exits, restarts, or unloads or reloads that engine.
 
 ## Ownership
 

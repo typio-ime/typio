@@ -25,12 +25,14 @@ use super::engine_protocol::{
     read_frame, write_frame,
 };
 use crate::config_schema::{ConfigDefault, ConfigSchemaField, replace_process_engine_schema};
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command as ProcessCommand, Stdio};
-use std::sync::{Arc, Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError, Weak};
 use std::time::{Duration, Instant};
 
 // HELLO contains metadata and schema only. Heavy engine initialisation starts
@@ -43,6 +45,12 @@ const ENGINE_RELOAD_TIMEOUT: Duration = Duration::from_secs(5);
 const ENGINE_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const ENGINE_DEFAULT_TIMEOUT: Duration = Duration::from_millis(500);
 const ENGINE_VOICE_TIMEOUT: Duration = Duration::from_secs(120);
+/// How long a healthy worker may take to act on `Shutdown` before it is
+/// killed. Rime flushes its user dictionary in `RimeFinalize` here.
+const ENGINE_SHUTDOWN_GRACE: Duration = Duration::from_secs(2);
+/// How long an explicit instantiation waits for the previous worker of the
+/// same engine to exit before giving up.
+const ENGINE_PREDECESSOR_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Respawn backoff: after N consecutive failed recoveries, wait
 /// `2^(N-1)` seconds before the next attempt, capped at
@@ -97,6 +105,14 @@ pub struct ProcessBackend {
     /// handshake — turning a broken engine into an unbounded spawn storm
     /// on the input path.
     recovery_not_before: Option<std::time::Instant>,
+    /// The worker was lost to a transport error and a replacement is owed.
+    /// Kept apart from `engine` so a failed respawn is retried once its
+    /// backoff expires instead of leaving the backend permanently empty.
+    worker_lost: bool,
+    /// Admits at most one live worker process of this engine at a time.
+    /// Shared by every backend of the same engine name, so a backend
+    /// re-registered by an engine reload waits for its predecessor's worker.
+    slot: Arc<WorkerSlot>,
     schema_registered: bool,
     #[cfg(test)]
     mock_engine: Option<MockProcessEngine>,
@@ -112,6 +128,7 @@ struct RuntimeDirs {
 impl ProcessBackend {
     /// Construct a backend from an executable argv vector.
     pub fn new(info: EngineInfo, argv: Vec<String>) -> Self {
+        let slot = WorkerSlot::for_engine(&info.name);
         Self {
             info,
             argv,
@@ -120,6 +137,8 @@ impl ProcessBackend {
             recovery: None,
             recovery_failures: 0,
             recovery_not_before: None,
+            worker_lost: false,
+            slot,
             schema_registered: false,
             #[cfg(test)]
             mock_engine: None,
@@ -131,20 +150,13 @@ impl ProcessBackend {
     /// worker test and by `typio-engine-check`.
     #[cfg(test)]
     pub(crate) fn new_mock(info: EngineInfo) -> Self {
-        Self {
-            mock_engine: Some(MockProcessEngine {
-                info: info.clone(),
-                reloads: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            }),
-            info,
-            argv: Vec::new(),
-            runtime_dirs: RuntimeDirs::default(),
-            engine: None,
-            recovery: None,
-            recovery_failures: 0,
-            recovery_not_before: None,
-            schema_registered: false,
-        }
+        let mock = MockProcessEngine {
+            info: info.clone(),
+            reloads: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        };
+        let mut backend = Self::new(info, Vec::new());
+        backend.mock_engine = Some(mock);
+        backend
     }
 
     /// Number of `reload_config` calls the mock engine has received.
@@ -221,14 +233,9 @@ impl ProcessBackend {
         self.recovery = None;
         self.recovery_failures = 0;
         self.recovery_not_before = None;
-        // If a previous process was poisoned, drop it before respawning.
-        if self
-            .engine
-            .as_ref()
-            .map(|e| e.is_poisoned())
-            .unwrap_or(false)
-        {
-            self.engine.take();
+        self.worker_lost = false;
+        if let Some(poisoned) = self.engine.take_if(|engine| engine.is_poisoned()) {
+            retire_off_thread(poisoned);
         }
         if self.engine.is_some() {
             return Ok(());
@@ -236,11 +243,15 @@ impl ProcessBackend {
         if self.argv.is_empty() || self.argv[0].is_empty() {
             return Err(EngineError::InvalidArgument);
         }
+        // A retired worker of this engine may still be exiting; its
+        // successor must not start until it has been reaped.
+        let lease = self.slot.lease(Some(ENGINE_PREDECESSOR_TIMEOUT))?;
         self.engine = Some(ProcessEngine::spawn(
             self.info.clone(),
             &self.argv,
             &self.runtime_dirs,
             !self.schema_registered,
+            lease,
         )?);
         self.schema_registered = true;
         Ok(())
@@ -301,6 +312,7 @@ impl ProcessBackend {
                     log::info!("Engine '{}' respawned asynchronously", self.info.name);
                     self.engine = Some(engine);
                     self.recovery = None;
+                    self.worker_lost = false;
                 }
                 Ok(Err(e)) => {
                     log::error!("Engine '{}' async respawn failed: {:?}", self.info.name, e);
@@ -311,53 +323,63 @@ impl ProcessBackend {
                     // Respawn still in flight.
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    // The recovery thread could not start or died without
+                    // a result; either way this attempt failed.
+                    log::error!("Engine '{}' async respawn vanished", self.info.name);
                     self.recovery = None;
+                    self.record_recovery_failure();
                 }
             }
         }
 
-        let needs_respawn = self
-            .engine
-            .as_ref()
-            .map(|e| e.is_poisoned())
-            .unwrap_or(false);
-        if !needs_respawn {
+        // The poisoned worker was already sent SIGKILL. Reaping it can still
+        // block for as long as the kernel needs to finish its exit (a worker
+        // in uninterruptible I/O, such as a dictionary flush under load), so
+        // it is retired off this thread.
+        if let Some(poisoned) = self.engine.take_if(|engine| engine.is_poisoned()) {
+            self.worker_lost = true;
+            retire_off_thread(poisoned);
+        }
+        // Respawning is gated on: a lost worker, no respawn already in
+        // flight, a launchable argv, and an expired backoff. The backoff
+        // keeps an engine that keeps failing to come back from being
+        // respawned on every key press; the first retry is immediate so a
+        // one-off crash (OOM kill, transient exec failure) recovers at once.
+        let respawn = self.worker_lost
+            && self.recovery.is_none()
+            && self.argv.first().is_some_and(|program| !program.is_empty())
+            && self
+                .recovery_not_before
+                .is_none_or(|not_before| std::time::Instant::now() >= not_before);
+        if !respawn {
             return;
         }
-        self.engine.take();
-        if self.argv.is_empty() || self.argv[0].is_empty() {
-            return;
-        }
-        if self.recovery.is_some() {
-            // A respawn is already in flight; don't pile up workers.
-            return;
-        }
-        // Backoff gate: an engine that keeps failing to come back must not
-        // be respawned on every key press. Each failure doubles the wait,
-        // capped; the first retry is immediate so a one-off crash (OOM kill,
-        // transient exec failure) still recovers instantly.
-        if let Some(not_before) = self.recovery_not_before
-            && std::time::Instant::now() < not_before
-        {
-            return;
-        }
-        // Respawn + re-initialise on a detached thread. Spawn can wait on a
-        // 5 s handshake and `Initialize` on a 60 s budget; doing either on
+        // Respawn and re-initialise on a detached thread. The lease waits
+        // for the retired worker to be reaped, spawn can wait on a 5 s
+        // handshake, and `Initialize` on a 60 s budget; doing any of them on
         // the calling (main-loop) thread would freeze key routing while the
         // keyboard grab is held. A completed recovery that nobody collects
-        // (backend destroyed meanwhile) shuts its worker down on drop.
+        // (backend destroyed meanwhile) shuts its worker down on drop. If
+        // the thread cannot start, the channel reports it as disconnected.
         let (tx, rx) = std::sync::mpsc::channel();
         let info = self.info.clone();
         let argv = self.argv.clone();
         let runtime_dirs = self.runtime_dirs.clone();
-        let name = self.info.name.clone();
-        std::thread::spawn(move || {
-            let result = ProcessEngine::spawn(info, &argv, &runtime_dirs, false)
-                .and_then(|engine| engine.request(&Request::Initialize, None).map(|_| engine));
-            if tx.send(result).is_err() {
-                log::debug!("Engine '{}' async respawn result discarded", name);
-            }
-        });
+        let slot = Arc::clone(&self.slot);
+        let _ = std::thread::Builder::new()
+            .name("typio-engine-respawn".into())
+            .spawn(move || {
+                let name = info.name.clone();
+                let result = slot
+                    .lease(None)
+                    .and_then(|lease| {
+                        ProcessEngine::spawn(info, &argv, &runtime_dirs, false, lease)
+                    })
+                    .and_then(|engine| engine.request(&Request::Initialize, None).map(|_| engine));
+                if tx.send(result).is_err() {
+                    log::debug!("Engine '{name}' async respawn result discarded");
+                }
+            });
         self.recovery = Some(rx);
     }
 
@@ -404,13 +426,16 @@ impl ProcessBackend {
     pub fn destroy(&mut self) {
         #[cfg(test)]
         self.mock_engine.take();
-        self.engine.take();
+        if let Some(engine) = self.engine.take() {
+            retire_off_thread(engine);
+        }
         // Abandon any in-flight respawn: a completed recovery that cannot
         // be delivered shuts its worker down on drop. Backoff state is
         // cleared too — a destroyed backend has no history.
         self.recovery = None;
         self.recovery_failures = 0;
         self.recovery_not_before = None;
+        self.worker_lost = false;
         if self.schema_registered {
             let _ = replace_process_engine_schema(&self.info.name, &[]);
             self.schema_registered = false;
@@ -516,6 +541,14 @@ impl VoiceEngine for MockProcessEngine {
 impl Drop for ProcessBackend {
     fn drop(&mut self) {
         self.destroy();
+        // The backend goes away with the daemon or with an engine unload or
+        // reload: give the retiring worker its shutdown grace so engine state
+        // (Rime's user dictionary) is flushed before the host exits, execs its
+        // replacement, or reports the unload done. A successor backend of the
+        // same engine is still gated by the shared slot if this wait expires.
+        let _ = self
+            .slot
+            .wait_vacant(ENGINE_SHUTDOWN_GRACE + ENGINE_DEFAULT_TIMEOUT);
     }
 }
 
@@ -537,11 +570,19 @@ struct ProcessEngine {
 
 struct ProcessEngineShared {
     process: Mutex<EngineProcess>,
+    /// Set when a transport error leaves the socket stream potentially
+    /// mid-frame. A poisoned engine must never be reused — the next
+    /// `with_engine` call will respawn a fresh process. Atomic so the main
+    /// thread can check it while a voice inference holds `process`.
+    poisoned: AtomicBool,
     /// Latest active mode observed in an engine response, plus whether it has
     /// changed since [`take_changed_mode`](ProcessEngine::take_changed_mode) last
     /// drained it. Behind its own lock so observation never blocks on the
     /// process I/O lock.
     observed: Mutex<ModeObservation>,
+    /// Vacates the engine's worker slot. Dropped after `Drop::drop` has
+    /// reaped the worker.
+    _lease: WorkerLease,
 }
 
 #[derive(Default)]
@@ -554,10 +595,6 @@ struct EngineProcess {
     child: Child,
     stream: UnixStream,
     next_request_id: u64,
-    /// Set when a transport error leaves the socket stream potentially
-    /// mid-frame. A poisoned engine must never be reused — the next
-    /// `with_engine` call will respawn a fresh process.
-    poisoned: bool,
 }
 
 impl std::fmt::Debug for ProcessEngine {
@@ -719,6 +756,111 @@ fn launch_worker(argv: &[String]) -> Result<(Child, UnixStream)> {
     Ok((child, host_stream))
 }
 
+/// Admission for one engine's worker processes: at most one is alive at a
+/// time. A worker is admitted only after its predecessor has been reaped, so
+/// successive generations never share engine-owned files (Rime's user
+/// dictionary lock), while the reaping itself stays off the main thread. One
+/// slot exists per engine name for as long as any backend or live worker of
+/// that engine holds it (see [`WorkerSlot::for_engine`]).
+#[derive(Debug, Default)]
+struct WorkerSlot {
+    occupied: Mutex<bool>,
+    vacated: Condvar,
+}
+
+/// A live worker's claim on its [`WorkerSlot`]; vacates the slot on drop.
+struct WorkerLease(Arc<WorkerSlot>);
+
+impl WorkerSlot {
+    /// The slot shared by every backend of `engine`. An engine reload drops
+    /// the old backend and registers a new one; both must contend for the
+    /// same slot, or the new worker could start while the old one is still
+    /// exiting. Entries are weak, so a name with no backend and no live
+    /// worker gets a fresh slot.
+    fn for_engine(engine: &str) -> Arc<Self> {
+        static SLOTS: OnceLock<Mutex<HashMap<String, Weak<WorkerSlot>>>> = OnceLock::new();
+        let mut slots = SLOTS
+            .get_or_init(Mutex::default)
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(slot) = slots.get(engine).and_then(Weak::upgrade) {
+            return slot;
+        }
+        slots.retain(|_, slot| slot.strong_count() > 0);
+        let slot = Arc::new(Self::default());
+        slots.insert(engine.to_owned(), Arc::downgrade(&slot));
+        slot
+    }
+
+    /// Wait until no worker is alive, then claim the slot. `None` waits
+    /// for as long as the predecessor takes to exit.
+    fn lease(self: &Arc<Self>, timeout: Option<Duration>) -> Result<WorkerLease> {
+        let deadline = timeout.map(|timeout| Instant::now() + timeout);
+        let mut occupied = self.occupied.lock().unwrap_or_else(PoisonError::into_inner);
+        while *occupied {
+            occupied = match deadline {
+                None => self
+                    .vacated
+                    .wait(occupied)
+                    .unwrap_or_else(PoisonError::into_inner),
+                Some(deadline) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(EngineError::Transport(
+                            "previous engine worker has not exited".into(),
+                        ));
+                    }
+                    self.vacated
+                        .wait_timeout(occupied, remaining)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0
+                }
+            };
+        }
+        *occupied = true;
+        Ok(WorkerLease(Arc::clone(self)))
+    }
+
+    /// Wait up to `timeout` for the slot to be vacant. Returns whether it is.
+    fn wait_vacant(&self, timeout: Duration) -> bool {
+        let occupied = self.occupied.lock().unwrap_or_else(PoisonError::into_inner);
+        let (occupied, _) = self
+            .vacated
+            .wait_timeout_while(occupied, timeout, |occupied| *occupied)
+            .unwrap_or_else(PoisonError::into_inner);
+        !*occupied
+    }
+}
+
+impl Drop for WorkerLease {
+    fn drop(&mut self) {
+        *self
+            .0
+            .occupied
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.vacated.notify_all();
+    }
+}
+
+/// Wait up to `timeout` for `child` to exit on its own.
+fn wait_for_exit(child: &mut Child, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Drop a worker on a detached thread: a graceful shutdown waits up to
+/// [`ENGINE_SHUTDOWN_GRACE`] and reaping can block on a worker in
+/// uninterruptible I/O, neither of which may stall the caller. If no thread
+/// can be started, the closure and the worker it owns are dropped here.
+fn retire_off_thread(engine: ProcessEngine) {
+    let _ = std::thread::Builder::new()
+        .name("typio-engine-reap".into())
+        .spawn(move || drop(engine));
+}
+
 fn stop_child(mut child: Child) {
     // Child deliberately does not kill or reap on Drop. Always clean up a
     // schema probe or failed handshake so discovery cannot leak workers.
@@ -762,6 +904,7 @@ impl ProcessEngine {
         argv: &[String],
         runtime_dirs: &RuntimeDirs,
         remove_schema_on_failure: bool,
+        lease: WorkerLease,
     ) -> Result<Self> {
         let (child, mut host_stream) = launch_worker(argv)?;
 
@@ -797,23 +940,24 @@ impl ProcessEngine {
                     child,
                     stream: host_stream,
                     next_request_id: 1,
-                    poisoned: false,
                 }),
+                poisoned: AtomicBool::new(false),
                 observed: Mutex::new(ModeObservation::default()),
+                _lease: lease,
             }),
         })
     }
 
-    /// Mark the engine as poisoned after a transport error and kill the
-    /// child process so it cannot linger. The next `with_engine` call will
-    /// detect the poisoned state and respawn a fresh worker.
-    fn poison(process: &mut EngineProcess, op: &str, error: &EngineError) {
-        if process.poisoned {
+    /// Mark the engine as poisoned after a transport error and send the
+    /// child SIGKILL so it cannot linger. Only the signal is sent here, on
+    /// the request path; the worker is reaped when its last handle drops,
+    /// which `ProcessBackend` arranges off the main thread. The next
+    /// `with_engine` call detects the poisoned state and respawns a worker.
+    fn poison(&self, process: &mut EngineProcess, op: &str, error: &EngineError) {
+        if self.shared.poisoned.swap(true, Ordering::AcqRel) {
             return;
         }
-        process.poisoned = true;
         let _ = process.child.kill();
-        let _ = process.child.wait();
         log::warn!(
             "engine-protocol transport error during '{op}': {error:?} — \
              worker poisoned, will respawn on next request"
@@ -823,11 +967,7 @@ impl ProcessEngine {
     /// True iff a previous transport error left the socket potentially
     /// mid-frame. A poisoned engine must not be reused.
     fn is_poisoned(&self) -> bool {
-        self.shared
-            .process
-            .lock()
-            .map(|p| p.poisoned)
-            .unwrap_or(true)
+        self.shared.poisoned.load(Ordering::Acquire)
     }
 
     /// Fold an `ACTIVE_MODE` line from a reply into the observation cache,
@@ -889,7 +1029,7 @@ impl ProcessEngine {
         mut ctx: Option<&mut InputContext>,
     ) -> Result<WorkerReply> {
         let operation = request.operation();
-        if process.poisoned {
+        if self.is_poisoned() {
             return Err(EngineError::Transport(format!(
                 "engine-protocol worker is poisoned (previous transport error); op='{operation}'"
             )));
@@ -910,14 +1050,14 @@ impl ProcessEngine {
             timeout,
         );
         if let Err(ref e) = write_result {
-            Self::poison(&mut process, operation, e);
+            self.poison(&mut process, operation, e);
             return Err(e.clone());
         }
 
         let frame = match read_frame_with_timeout(&mut process.stream, timeout) {
             Ok(f) => f,
             Err(e) => {
-                Self::poison(&mut process, operation, &e);
+                self.poison(&mut process, operation, &e);
                 return Err(e);
             }
         };
@@ -926,7 +1066,7 @@ impl ProcessEngine {
                 "engine-protocol response id mismatch: expected {request_id}, got {}",
                 frame.request_id
             ));
-            Self::poison(&mut process, operation, &err);
+            self.poison(&mut process, operation, &err);
             return Err(err);
         }
         if frame.message_type == MessageType::Error {
@@ -938,7 +1078,7 @@ impl ProcessEngine {
                 "engine-protocol expected response, got {:?}",
                 frame.message_type
             ));
-            Self::poison(&mut process, operation, &err);
+            self.poison(&mut process, operation, &err);
             return Err(err);
         }
 
@@ -1004,16 +1144,26 @@ impl ProcessEngine {
 
 impl Drop for ProcessEngineShared {
     fn drop(&mut self) {
-        if let Ok(mut process) = self.process.lock() {
+        let poisoned = *self.poisoned.get_mut();
+        let process = self
+            .process
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner);
+        // A healthy worker gets to act on `Shutdown` before it is killed. A
+        // poisoned one is already killed and its stream may be mid-frame.
+        if !poisoned {
             let request_id = process.next_request_id;
-            let _ = write_frame_with_timeout(
+            let sent = write_frame_with_timeout(
                 &mut process.stream,
                 &Frame::new(MessageType::Request, request_id, Request::Shutdown.encode()),
                 ENGINE_DEFAULT_TIMEOUT,
             );
-            let _ = process.child.kill();
-            let _ = process.child.wait();
+            if sent.is_ok() {
+                wait_for_exit(&mut process.child, ENGINE_SHUTDOWN_GRACE);
+            }
         }
+        let _ = process.child.kill();
+        let _ = process.child.wait();
     }
 }
 
@@ -1411,6 +1561,286 @@ mod tests {
         backend.destroy();
         assert_eq!(backend.recovery_failures, 0);
         assert!(backend.recovery_not_before.is_none());
+    }
+
+    /// Drive `recover_poisoned` until the in-flight respawn has resolved.
+    fn settle_recovery(backend: &mut ProcessBackend) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while backend.recovery.is_some() {
+            assert!(Instant::now() < deadline, "respawn never resolved");
+            std::thread::sleep(Duration::from_millis(5));
+            backend.recover_poisoned();
+        }
+    }
+
+    #[test]
+    fn failed_respawn_is_retried_once_backoff_expires() {
+        let info = EngineInfo::new("respawn-retry", super::super::super::EngineType::Keyboard);
+        // `false` exits before HELLO, so every respawn attempt fails.
+        let mut backend = ProcessBackend::new(info, vec!["false".into()]);
+        backend.worker_lost = true;
+
+        backend.recover_poisoned();
+        assert!(backend.recovery.is_some(), "a lost worker is respawned");
+        settle_recovery(&mut backend);
+        assert_eq!(backend.recovery_failures, 1);
+        assert!(backend.engine.is_none());
+        assert!(backend.worker_lost, "a failed respawn still owes a worker");
+
+        backend.recover_poisoned();
+        assert!(backend.recovery.is_none(), "backoff gates the retry");
+
+        backend.recovery_not_before = Some(Instant::now());
+        backend.recover_poisoned();
+        assert!(backend.recovery.is_some(), "an expired backoff retries");
+        settle_recovery(&mut backend);
+        assert_eq!(backend.recovery_failures, 2);
+
+        backend.destroy();
+        assert!(!backend.worker_lost);
+    }
+
+    #[test]
+    fn vanished_respawn_counts_as_a_failed_recovery() {
+        let info = EngineInfo::new(
+            "respawn-vanished",
+            super::super::super::EngineType::Keyboard,
+        );
+        let mut backend = ProcessBackend::new(info, vec!["false".into()]);
+        backend.worker_lost = true;
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(tx);
+        backend.recovery = Some(rx);
+        backend.recover_poisoned();
+        assert_eq!(backend.recovery_failures, 1);
+        assert!(backend.recovery.is_none(), "backoff gates the next attempt");
+        assert!(backend.worker_lost);
+    }
+
+    /// A worker that completes the handshake as the engine named by its first
+    /// argument, never answers a request, and exits on `shutdown`, first
+    /// creating the file named by its optional second argument.
+    const SCRIPTED_WORKER: &str = r#"#!/usr/bin/env python3
+import os
+import struct
+import sys
+
+fd = int(os.environ.get("TYPIO_ENGINE_FD", "3"))
+payload = f"protocol\t1.0\nengine\t{sys.argv[1]}\ntype\tkeyboard\n".encode()
+os.write(fd, struct.pack("!IHHIIQI", 0x54594550, 1, 0, 1, 0, 0, len(payload)) + payload)
+
+def read_exact(size):
+    data = b""
+    while len(data) < size:
+        chunk = os.read(fd, size - len(data))
+        if not chunk:
+            sys.exit(0)
+        data += chunk
+    return data
+
+while True:
+    header = read_exact(28)
+    body = read_exact(struct.unpack("!IHHIIQI", header)[6])
+    if body.startswith(b"shutdown"):
+        if len(sys.argv) > 2:
+            open(sys.argv[2], "w").close()
+        sys.exit(0)
+"#;
+
+    /// A per-test temporary path, removed even when the test panics.
+    struct TempFile(std::path::PathBuf);
+
+    impl TempFile {
+        fn new(name: &str) -> Self {
+            let path =
+                std::env::temp_dir().join(format!("typio-runtime-{name}-{}", std::process::id()));
+            let _ = fs::remove_file(&path);
+            Self(path)
+        }
+    }
+
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    /// Install [`SCRIPTED_WORKER`] under a per-test name and return the argv
+    /// that runs it as engine `scripted_<test>`. Engine names are per test
+    /// because worker slots are shared process-wide by name. The script lives
+    /// as long as the returned guard.
+    fn scripted_argv(test: &str, args: &[&str]) -> (EngineInfo, Vec<String>, TempFile) {
+        let script = TempFile::new(&format!("{test}.py"));
+        fs::write(&script.0, SCRIPTED_WORKER).unwrap();
+        fs::set_permissions(&script.0, fs::Permissions::from_mode(0o755)).unwrap();
+        let name = format!("scripted_{}", test.replace('-', "_"));
+        let mut argv = vec![script.0.to_string_lossy().into_owned(), name.clone()];
+        argv.extend(args.iter().map(|arg| arg.to_string()));
+        let info = EngineInfo::new(&name, super::super::super::EngineType::Keyboard);
+        (info, argv, script)
+    }
+
+    /// A backend running [`SCRIPTED_WORKER`]; see [`scripted_argv`].
+    fn scripted_backend(test: &str, args: &[&str]) -> (ProcessBackend, TempFile) {
+        let (info, argv, script) = scripted_argv(test, args);
+        let mut backend = ProcessBackend::new(info, argv);
+        backend.instantiate().unwrap();
+        (backend, script)
+    }
+
+    fn worker_pid(backend: &ProcessBackend) -> u32 {
+        let engine = backend.engine.as_ref().unwrap();
+        engine.shared.process.lock().unwrap().child.id()
+    }
+
+    /// The process state letter from `/proc/<pid>/stat`, or `None` once the
+    /// process has been reaped.
+    fn process_state(pid: u32) -> Option<char> {
+        let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        stat.rsplit_once(") ")?.1.chars().next()
+    }
+
+    fn wait_for_state(pid: u32, want: Option<char>) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if process_state(pid) == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    }
+
+    #[test]
+    fn stalled_key_request_poisons_without_reaping_on_the_caller() {
+        let (mut backend, _script) = scripted_backend("stalled-key", &[]);
+        let pid = worker_pid(&backend);
+        let key = Request::ProcessKey(WireKeyEvent {
+            context_id: 1,
+            state: WireKeyState::Release,
+            keycode: 30,
+            keysym: 0x61,
+            modifiers: 0,
+            unicode: 0x61,
+            time: 0,
+            is_repeat: false,
+            base_keysym: 0x61,
+        });
+        let started = Instant::now();
+        let reply = backend.engine.as_ref().unwrap().request(&key, None);
+        let elapsed = started.elapsed();
+        assert!(reply.is_err());
+        assert!(
+            elapsed < ENGINE_KEY_TIMEOUT + Duration::from_millis(250),
+            "a stalled worker held the key path for {elapsed:?}"
+        );
+        assert!(backend.engine.as_ref().unwrap().is_poisoned());
+        assert!(
+            wait_for_state(pid, Some('Z')),
+            "the killed worker must be left for the reaper, not waited on"
+        );
+
+        // Gate the respawn so only retirement is exercised.
+        backend.recovery_not_before = Some(Instant::now() + Duration::from_secs(60));
+        backend.recover_poisoned();
+        assert!(backend.engine.is_none());
+        assert!(backend.worker_lost);
+        assert!(backend.slot.wait_vacant(Duration::from_secs(5)));
+        assert!(wait_for_state(pid, None), "the retired worker is reaped");
+    }
+
+    #[test]
+    fn destroy_lets_a_healthy_worker_finish_shutdown() {
+        let marker = TempFile::new("shutdown-marker");
+        let (mut backend, _script) =
+            scripted_backend("graceful-shutdown", &[marker.0.to_str().unwrap()]);
+        let pid = worker_pid(&backend);
+        let started = Instant::now();
+        backend.destroy();
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "destroy must not wait for the worker"
+        );
+        assert!(
+            backend
+                .slot
+                .wait_vacant(ENGINE_SHUTDOWN_GRACE + Duration::from_secs(1))
+        );
+        assert!(
+            marker.0.exists(),
+            "the worker acted on Shutdown before any kill"
+        );
+        assert_eq!(process_state(pid), None);
+    }
+
+    #[test]
+    fn reloaded_backend_waits_for_its_predecessor_worker() {
+        let (info, argv, _script) = scripted_argv("reload-successor", &[]);
+        let mut old = ProcessBackend::new(info.clone(), argv.clone());
+        old.instantiate().unwrap();
+        let old_pid = worker_pid(&old);
+        // An engine reload registers a new backend for the same engine.
+        let mut successor = ProcessBackend::new(info, argv);
+        assert!(
+            successor
+                .slot
+                .lease(Some(Duration::from_millis(20)))
+                .is_err(),
+            "the old worker still holds the engine's slot"
+        );
+        drop(old);
+        successor.instantiate().unwrap();
+        assert_eq!(
+            process_state(old_pid),
+            None,
+            "the successor started only after its predecessor was reaped"
+        );
+    }
+
+    #[test]
+    fn worker_slot_admits_one_worker_at_a_time() {
+        let slot = Arc::new(WorkerSlot::default());
+        let first = slot.lease(Some(Duration::ZERO)).unwrap();
+        assert!(slot.lease(Some(Duration::from_millis(20))).is_err());
+        assert!(!slot.wait_vacant(Duration::from_millis(20)));
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = Arc::clone(&slot);
+        let handle = std::thread::spawn(move || {
+            let lease = waiter.lease(None).unwrap();
+            tx.send(()).unwrap();
+            drop(lease);
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(50)).is_err());
+        drop(first);
+        rx.recv_timeout(Duration::from_secs(5))
+            .expect("the waiter is admitted once the slot is vacated");
+        handle.join().unwrap();
+        assert!(slot.wait_vacant(Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn poison_check_never_waits_for_the_transport_lock() {
+        let (backend, _script) = scripted_backend("poison-check", &[]);
+        let engine = backend.engine.as_ref().unwrap().clone();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let engine = engine.clone();
+            std::thread::spawn(move || {
+                let _guard = engine.shared.process.lock().unwrap();
+                locked_tx.send(()).unwrap();
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            })
+        };
+        locked_rx.recv().unwrap();
+        let started = Instant::now();
+        assert!(!engine.is_poisoned());
+        assert!(started.elapsed() < Duration::from_millis(100));
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        drop(engine);
+        drop(backend);
     }
 
     #[test]

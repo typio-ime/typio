@@ -593,10 +593,6 @@ impl InputMethodState {
         }
     }
 
-    pub fn key_is_forwarded(&self, key: u32) -> bool {
-        self.forwarded_keys.contains(&key)
-    }
-
     /// Release all application-owned presses at a focus/keymap/grab boundary.
     pub fn release_forwarded_keys(&mut self) {
         for key in std::mem::take(&mut self.forwarded_keys) {
@@ -641,6 +637,13 @@ impl InputMethodState {
     /// Apply transport effects in FIFO order. Only current, active keys are
     /// returned for host/engine routing. Boundaries and modifier samples also
     /// reach the host so it can cancel gestures and repeats in the same order.
+    ///
+    /// Every release ends the application's copy of a forwarded press here,
+    /// before any host or engine routing. The application auto-repeats from
+    /// the moment it saw the press, so an engine round trip ahead of the
+    /// release would lengthen the hold it observes and replay the key. The
+    /// forwarded-key ledger makes this a no-op for presses the application
+    /// never received, so the host never forwards releases itself.
     pub fn prepare_input(&mut self, input: KeyboardInput) -> Option<KeyboardInput> {
         match &input {
             KeyboardInput::Boundary => self.release_forwarded_keys(),
@@ -650,20 +653,23 @@ impl InputMethodState {
                 }
             }
             KeyboardInput::Key { key, epoch, .. } => {
+                let pressed = key.state == 1;
+                if !pressed {
+                    self.forward_key(key.time, key.keycode, 0);
+                }
                 if *epoch != self.keyboard_epoch {
                     tracing::debug!(target: "typio.input.keyboard", epoch,
                         current_epoch = self.keyboard_epoch, keycode = key.keycode,
                         state = key.state, "fence obsolete keyboard event");
-                    if key.state == 0 {
-                        self.forward_key(key.time, key.keycode, 0);
-                    }
                     return None;
                 }
                 if !self.keymap_received_this_epoch {
                     return None;
                 }
                 if !self.active {
-                    self.forward_key(key.time, key.keycode, key.state);
+                    if pressed {
+                        self.forward_key(key.time, key.keycode, 1);
+                    }
                     return None;
                 }
             }
@@ -1857,11 +1863,14 @@ mod tests {
     }
 
     // Exercise the same transport preparation used by the daemon. The engine
-    // declines keys in this fixture, so every routable press is forwarded.
+    // declines keys in this fixture, so every routable press is forwarded;
+    // releases are paired by `prepare_input` itself.
     fn drain_keyboard(state: &mut InputMethodState) {
         for input in state.take_pending_input() {
-            if let Some(KeyboardInput::Key { key, .. }) = state.prepare_input(input) {
-                state.forward_key(key.time, key.keycode, key.state);
+            if let Some(KeyboardInput::Key { key, .. }) = state.prepare_input(input)
+                && key.state == 1
+            {
+                state.forward_key(key.time, key.keycode, 1);
             }
         }
     }
@@ -1940,17 +1949,71 @@ mod tests {
         );
     }
 
+    fn emitted_key_states(state: &InputMethodState) -> Vec<u32> {
+        state
+            .keyboard_output
+            .iter()
+            .filter_map(|event| match event {
+                KeyboardInput::Key { key, .. } => Some(key.state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn forwarded_press_is_released_before_routing() {
+        let mut state = keyboard_state();
+        state.activate();
+        state.done();
+        drain_keyboard(&mut state);
+        state.queue_key(letter(1));
+        drain_keyboard(&mut state);
+        state.queue_key(letter(0));
+        let release = state.take_pending_input().pop().unwrap();
+        let routed = state.prepare_input(release);
+        assert!(
+            matches!(routed, Some(KeyboardInput::Key { ref key, .. }) if key.state == 0),
+            "the host still routes the release to the engine"
+        );
+        assert_eq!(
+            emitted_key_states(&state),
+            [1, 0],
+            "the application must see the release before any engine round trip"
+        );
+        assert!(state.forwarded_keys.is_empty());
+    }
+
+    #[test]
+    fn consumed_press_release_reaches_only_the_host() {
+        let mut state = keyboard_state();
+        state.activate();
+        state.done();
+        drain_keyboard(&mut state);
+        state.queue_key(letter(1));
+        state.queue_key(letter(0));
+        let routed: Vec<_> = state
+            .take_pending_input()
+            .into_iter()
+            .filter_map(|input| state.prepare_input(input))
+            .collect();
+        assert_eq!(routed.len(), 2, "engine sees both press and release");
+        assert!(
+            emitted_key_states(&state).is_empty(),
+            "a press the application never received gets no release"
+        );
+    }
+
     #[test]
     fn inactive_press_and_active_release_share_one_ledger() {
         let mut state = keyboard_state();
         state.queue_key(letter(1));
         drain_keyboard(&mut state);
-        assert!(state.key_is_forwarded(17));
+        assert!(state.forwarded_keys.contains(&17));
         state.activate();
         state.done();
         state.queue_key(letter(0));
         drain_keyboard(&mut state);
-        assert!(!state.key_is_forwarded(17));
+        assert!(!state.forwarded_keys.contains(&17));
         let keys: Vec<_> = state
             .keyboard_output
             .iter()
@@ -1971,12 +2034,12 @@ mod tests {
         state.queue_key(letter(1));
         drain_keyboard(&mut state);
         assert!(
-            state.key_is_forwarded(17),
+            state.forwarded_keys.contains(&17),
             "fresh press must not inherit a release marker"
         );
         state.queue_key(letter(0));
         drain_keyboard(&mut state);
-        assert!(!state.key_is_forwarded(17));
+        assert!(!state.forwarded_keys.contains(&17));
     }
 
     #[test]

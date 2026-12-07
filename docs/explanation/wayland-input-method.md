@@ -108,6 +108,7 @@ Briefly:
   (Ctrl/Alt/Super) transition since the chain was armed, ends the chain
   before any key is emitted.
 - Unhandled keys are forwarded as original press/release pairs through the virtual keyboard.
+- A release reaches the application as soon as it is dequeued, before the host or engine sees it. The application auto-repeats from the moment it received the press, so an engine round trip ahead of the release would stretch the hold it observes and replay the key. Presses the application never received get no release.
 - Modifier state is synced separately; modifier changes do not synthesise releases for unrelated non-modifier keys.
 - Wedged-grab recovery relies on external fact sources (the resume detector and socket-hang signals) — see [Focus Controller](focus-controller.md). The former C host's emergency-exit shortcut and rejected-press-streak failsafe were not ported.
 
@@ -125,7 +126,7 @@ Once initialized, the router queries the active engine with the typed availabili
 
 Every engine runs out of process. The daemon sends lifecycle, key, mode, candidate, availability, and voice requests over Typio Engine Protocol on the private engine file descriptor. If an engine process crashes, the daemon observes a transport failure instead of taking the fault in the Wayland process. Engine code runs inside direct engine executables, not inside the daemon.
 
-A poisoned worker is respawned **asynchronously**: the respawn and its re-initialization run on a detached thread and are installed by the next engine call. While a recovery is in flight the backend reports no engine, so keyboard keys pass through to the application instead of freezing the main loop on a multi-second spawn while the keyboard grab is held.
+A poisoned worker is sent `SIGKILL` on the request path and nothing more; it is reaped off the main thread, because a worker in uninterruptible I/O (a dictionary flush under heavy load) can take far longer to exit than the 50 ms key budget. It is respawned **asynchronously**: a detached thread waits until the old worker has been reaped, so the replacement never overlaps it on engine-owned files, then spawns and re-initializes the replacement, which the next engine call installs. While a recovery is in flight the backend reports no engine, so keyboard keys pass through to the application instead of freezing the main loop on a multi-second spawn while the keyboard grab is held. A failed respawn is retried on the next engine call once its backoff expires.
 
 See the [engine contract](engine-contract.md)
 for process isolation, ownership, and poisoned-channel recovery.
