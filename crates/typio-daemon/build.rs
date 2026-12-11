@@ -41,9 +41,14 @@ fn main() {
     let prefix = env::var("TYPIO_INSTALL_PREFIX").unwrap_or_else(|_| "/usr/local".to_string());
     let bindir = env::var("TYPIO_INSTALL_BINDIR").unwrap_or_else(|_| format!("{prefix}/bin"));
     let libdir = env::var("TYPIO_INSTALL_LIBDIR").unwrap_or_else(|_| format!("{prefix}/lib"));
+    let libexecdir =
+        env::var("TYPIO_INSTALL_LIBEXECDIR").unwrap_or_else(|_| format!("{prefix}/libexec"));
     let datadir = env::var("TYPIO_INSTALL_DATADIR").unwrap_or_else(|_| format!("{prefix}/share"));
 
-    let engine_dir = format!("{datadir}/typio/engines");
+    let engine_dir =
+        env::var("TYPIO_ENGINE_DIR").unwrap_or_else(|_| format!("{datadir}/typio/engines"));
+    let engine_libexec_dir = env::var("TYPIO_ENGINE_LIBEXEC_DIR")
+        .unwrap_or_else(|_| format!("{libexecdir}/typio/engines"));
     let data_dir = format!("{datadir}/typio");
     let install_icon_dir = format!("{datadir}/icons");
     let source_icon_dir = project_root
@@ -73,8 +78,10 @@ fn main() {
     println!("cargo:rustc-env=TYPIO_INSTALL_PREFIX={prefix}");
     println!("cargo:rustc-env=TYPIO_INSTALL_BINDIR={bindir}");
     println!("cargo:rustc-env=TYPIO_INSTALL_LIBDIR={libdir}");
+    println!("cargo:rustc-env=TYPIO_INSTALL_LIBEXECDIR={libexecdir}");
     println!("cargo:rustc-env=TYPIO_INSTALL_DATADIR={datadir}");
     println!("cargo:rustc-env=TYPIO_ENGINE_DIR={engine_dir}");
+    println!("cargo:rustc-env=TYPIO_ENGINE_LIBEXEC_DIR={engine_libexec_dir}");
     println!("cargo:rustc-env=TYPIO_DATA_DIR={data_dir}");
     println!("cargo:rustc-env=TYPIO_INSTALL_ICON_DIR={install_icon_dir}");
     println!("cargo:rustc-env=TYPIO_SOURCE_ICON_DIR={source_icon_dir}");
@@ -107,8 +114,10 @@ fn main() {
          pub const TYPIO_INSTALL_PREFIX: &str = \"{prefix}\";\n\
          pub const TYPIO_INSTALL_BINDIR: &str = \"{bindir}\";\n\
          pub const TYPIO_INSTALL_LIBDIR: &str = \"{libdir}\";\n\
+         pub const TYPIO_INSTALL_LIBEXECDIR: &str = \"{libexecdir}\";\n\
          pub const TYPIO_INSTALL_DATADIR: &str = \"{datadir}\";\n\
          pub const TYPIO_ENGINE_DIR: &str = \"{engine_dir}\";\n\
+         pub const TYPIO_ENGINE_LIBEXEC_DIR: &str = \"{engine_libexec_dir}\";\n\
          pub const TYPIO_DATA_DIR: &str = \"{data_dir}\";\n\
          pub const TYPIO_INSTALL_ICON_DIR: &str = \"{install_icon_dir}\";\n\
          pub const TYPIO_SOURCE_ICON_DIR: &str = \"{source_icon_dir}\";\n\
@@ -124,8 +133,10 @@ fn main() {
         prefix = escape_str(&prefix),
         bindir = escape_str(&bindir),
         libdir = escape_str(&libdir),
+        libexecdir = escape_str(&libexecdir),
         datadir = escape_str(&datadir),
         engine_dir = escape_str(&engine_dir),
+        engine_libexec_dir = escape_str(&engine_libexec_dir),
         data_dir = escape_str(&data_dir),
         install_icon_dir = escape_str(&install_icon_dir),
         source_icon_dir = escape_str(&source_icon_dir),
@@ -142,8 +153,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TYPIO_INSTALL_PREFIX");
     println!("cargo:rerun-if-env-changed=TYPIO_INSTALL_BINDIR");
     println!("cargo:rerun-if-env-changed=TYPIO_INSTALL_LIBDIR");
+    println!("cargo:rerun-if-env-changed=TYPIO_INSTALL_LIBEXECDIR");
     println!("cargo:rerun-if-env-changed=TYPIO_INSTALL_DATADIR");
     println!("cargo:rerun-if-env-changed=TYPIO_ENGINE_DIR");
+    println!("cargo:rerun-if-env-changed=TYPIO_ENGINE_LIBEXEC_DIR");
     rerun_on_optics_paths();
 }
 

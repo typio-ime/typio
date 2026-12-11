@@ -82,17 +82,21 @@ The daemon requires:
 manifest into `<prefix>/share/typio/engines/`. The file must match
 `typio-engine-*.toml`.
 
-Engine workers are private helper executables. Install them under a package
-owned libexec path and point each manifest's `command` at the installed
-worker path.
+Engine workers are private helper executables. Install them under the
+distribution's `<libexecdir>/typio/engines/` directory (matching
+`TYPIO_INSTALL_LIBEXECDIR` passed when building `typio`, default
+`<prefix>/libexec`). Engine manifests declare a bare worker name such as
+`command = "typio-engine-rime"`, which the daemon resolves against
+`<libexecdir>/typio/engines/` automatically—manifests can be installed verbatim
+without rewriting `command`.
 
 Common engines:
 
 - `typio-engine-compose.toml`: zero-dependency Latin keyboard with
   compose-key picker (Cargo build)
-- `typio-engine-rime.toml`: RIME-based Chinese keyboard (Meson build)
-- `typio-engine-mozc.toml`: Mozc-based Japanese keyboard (Meson build)
-- `typio-engine-sherpa.toml`: Sherpa-ONNX voice engine
+- `typio-engine-rime.toml`: RIME-based Chinese keyboard (Cargo build)
+- `typio-engine-mozc.toml`: Mozc-based Japanese keyboard (Cargo build)
+- `typio-engine-sherpa.toml`: Sherpa-ONNX voice engine (Cargo build)
 
 Package each engine separately so users choose only the ones they need. See
 the [Engine Discovery Reference](../reference/engine-discovery.md) for

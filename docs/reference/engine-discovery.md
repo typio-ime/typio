@@ -31,7 +31,7 @@
 | `name` | Yes | No | Engine identifier used by config, the command-line interface, and `typioctl` |
 | `type` | Yes | No | `keyboard` or `voice` |
 | `protocol` | Yes | No | `typio-engine-protocol` |
-| `command` | Yes | No | Engine executable; values containing `/` resolve relative to the manifest file |
+| `command` | Yes | No | Engine executable; values containing `/` resolve relative to the manifest file, while bare names (e.g. `typio-engine-mozc`) resolve against `<libexecdir>/typio/engines/` (and local `target/{release,debug}` for non-system dev directories) before falling back to `$PATH` |
 | `args` | No | No | Engine argv array; values containing `/` resolve relative to the manifest file |
 | `display_name` | No | No | Human-readable name |
 | `description` | No | No | Short description |

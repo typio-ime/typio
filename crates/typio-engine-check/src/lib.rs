@@ -92,7 +92,27 @@ pub fn vet_manifest(
         && protocol_valid
         && let Some(kind) = expected_kind
     {
-        match manifest.argv(manifest_path) {
+        let mut owned_search_dirs = Vec::new();
+        if let Some(parent) = manifest_path.parent() {
+            owned_search_dirs.push(parent.join("target/release"));
+            owned_search_dirs.push(parent.join("target/debug"));
+            owned_search_dirs.push(parent.to_path_buf());
+        }
+        if let Some(env_libexec) = std::env::var_os("TYPIO_ENGINE_LIBEXEC_DIR")
+            && !env_libexec.is_empty()
+        {
+            owned_search_dirs.push(PathBuf::from(env_libexec));
+        }
+        if let Some(compiled_libexec) = option_env!("TYPIO_ENGINE_LIBEXEC_DIR")
+            && !compiled_libexec.is_empty()
+        {
+            owned_search_dirs.push(PathBuf::from(compiled_libexec));
+        }
+        owned_search_dirs.push(PathBuf::from("/usr/libexec/typio/engines"));
+        owned_search_dirs.push(PathBuf::from("/usr/lib/typio/engines"));
+        owned_search_dirs.push(PathBuf::from("/usr/local/libexec/typio/engines"));
+        let search_dirs: Vec<&Path> = owned_search_dirs.iter().map(PathBuf::as_path).collect();
+        match manifest.argv_with_search_dirs(manifest_path, &search_dirs) {
             Ok(argv) => vet_process(&manifest, kind, &argv, &mut results),
             Err(error) => results.push(CheckResult::fail(
                 PROTOCOL,

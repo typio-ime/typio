@@ -67,14 +67,18 @@ fn main() -> Result<()> {
 }
 
 struct InstallPlan {
-    copies: Vec<(PathBuf, PathBuf)>, // (source, dest)
+    copies: Vec<(PathBuf, PathBuf, bool)>, // (source, dest, executable)
     dirs: Vec<PathBuf>,
     service_dst: PathBuf,
 }
 
 fn plan_install(prefix: &Path) -> Result<InstallPlan> {
     let profile = std::env::var("PROFILE").unwrap_or_else(|_| "release".to_string());
-    let target_dir = project_root().join("target").join(profile);
+    let target_root = std::env::var_os("CARGO_TARGET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| project_root().join("target"));
+    let target_dir = target_root.join(profile);
     plan_install_with_roots(prefix, &project_root(), &target_dir)
 }
 
@@ -89,6 +93,7 @@ fn plan_install_with_roots(
     let systemd_user_dir = libdir.join("systemd/user");
     let icons_dst = datadir.join("icons");
     let data_dst = datadir.join("typio");
+    let engines_dst = data_dst.join("engines");
     let applications_dst = datadir.join("applications");
     let metainfo_dst = datadir.join("metainfo");
 
@@ -98,26 +103,30 @@ fn plan_install_with_roots(
         systemd_user_dir.clone(),
         icons_dst.clone(),
         data_dst.clone(),
+        engines_dst.clone(),
         applications_dst.clone(),
         metainfo_dst.clone(),
     ];
 
     // Binaries.
-    copies.push((target_dir.join("typio"), bindir.join("typio")));
-    copies.push((target_dir.join("typioctl"), bindir.join("typioctl")));
+    copies.push((target_dir.join("typio"), bindir.join("typio"), true));
+    copies.push((target_dir.join("typioctl"), bindir.join("typioctl"), true));
     copies.push((
         target_dir.join("typio-settings"),
         bindir.join("typio-settings"),
+        true,
     ));
 
     // Graphical settings launcher and AppStream metadata.
     copies.push((
         project_root.join("data/applications/io.typio.Settings.desktop"),
         applications_dst.join("io.typio.Settings.desktop"),
+        false,
     ));
     copies.push((
         project_root.join("data/metainfo/io.typio.Settings.metainfo.xml"),
         metainfo_dst.join("io.typio.Settings.metainfo.xml"),
+        false,
     ));
 
     // Icons. Source is the icon-theme *root* (`data/icons/`), so the walk
@@ -133,7 +142,7 @@ fn plan_install_with_roots(
             if src.is_file() {
                 let rel = src.strip_prefix(&icons_src)?;
                 let dst = icons_dst.join(rel);
-                copies.push((src.to_path_buf(), dst));
+                copies.push((src.to_path_buf(), dst, false));
             }
         }
     }
@@ -142,7 +151,7 @@ fn plan_install_with_roots(
     for name in ["core.toml.example", "platform.toml.example"] {
         let src = project_root.join("data").join(name);
         if src.is_file() {
-            copies.push((src, data_dst.join(name)));
+            copies.push((src, data_dst.join(name), false));
         }
     }
 
@@ -178,7 +187,7 @@ fn install_with_plan(
         let missing: Vec<&Path> = plan
             .copies
             .iter()
-            .map(|(src, _)| src.as_path())
+            .map(|(src, _, _)| src.as_path())
             .filter(|src| !src.is_file())
             .collect();
         if !missing.is_empty() {
@@ -194,29 +203,28 @@ fn install_with_plan(
         }
     }
 
-    // Create directories.
+    // Create directories with explicit 0755 permissions regardless of build umask.
     for dir in &plan.dirs {
         let staged = staged_path(destdir, dir);
         if dry_run {
             println!("mkdir -p {}", staged.display());
         } else {
-            fs::create_dir_all(&staged)
-                .with_context(|| format!("creating dir {}", staged.display()))?;
+            create_dir_all_mode(&staged, 0o755)?;
         }
     }
 
-    // Copy files.
-    for (src, dst) in &plan.copies {
+    // Copy files with explicit permissions (0755 for executables, 0644 for data).
+    for (src, dst, executable) in &plan.copies {
         let staged = staged_path(destdir, dst);
         if dry_run {
             println!("cp {} {}", src.display(), staged.display());
         } else {
             if let Some(parent) = staged.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("creating dir {}", parent.display()))?;
+                create_dir_all_mode(parent, 0o755)?;
             }
             fs::copy(src, &staged)
                 .with_context(|| format!("copying {} to {}", src.display(), staged.display()))?;
+            set_file_mode(&staged, if *executable { 0o755 } else { 0o644 })?;
         }
     }
 
@@ -229,11 +237,11 @@ fn install_with_plan(
         );
     } else {
         if let Some(parent) = staged_service_dst.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("creating dir {}", parent.display()))?;
+            create_dir_all_mode(parent, 0o755)?;
         }
         fs::write(&staged_service_dst, service_rendered)
             .with_context(|| format!("writing {}", staged_service_dst.display()))?;
+        set_file_mode(&staged_service_dst, 0o644)?;
     }
 
     if dry_run {
@@ -277,7 +285,7 @@ fn uninstall_with_plan(
 
     // Remove installed files (never remove_dir_all on shared directories like
     // share/icons/hicolor, which belong to all applications on the system).
-    for (_, dst) in &plan.copies {
+    for (_, dst, _) in &plan.copies {
         let staged = staged_path(destdir, dst);
         if staged.exists() {
             if dry_run {
@@ -303,9 +311,15 @@ fn uninstall_with_plan(
         }
     }
 
-    // Prune typio-owned data directory if now empty.
-    if data_dst.is_dir() && !dry_run {
-        let _ = fs::remove_dir(&data_dst);
+    // Prune typio-owned data directories if now empty.
+    if !dry_run {
+        let engines_dst = data_dst.join("engines");
+        if engines_dst.is_dir() {
+            let _ = fs::remove_dir(&engines_dst);
+        }
+        if data_dst.is_dir() {
+            let _ = fs::remove_dir(&data_dst);
+        }
     }
 
     if dry_run {
@@ -327,6 +341,35 @@ fn prune_empty_parents(mut dir: Option<&Path>, stop_at: &Path) {
         }
         dir = current.parent();
     }
+}
+
+fn create_dir_all_mode(path: &Path, mode: u32) -> Result<()> {
+    let mut missing = Vec::new();
+    let mut current = Some(path);
+    while let Some(dir) = current {
+        if dir.exists() {
+            break;
+        }
+        missing.push(dir.to_path_buf());
+        current = dir.parent();
+    }
+    fs::create_dir_all(path).with_context(|| format!("creating dir {}", path.display()))?;
+    for dir in missing {
+        set_file_mode(&dir, mode)?;
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn set_file_mode(path: &Path, mode: u32) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::set_permissions(path, fs::Permissions::from_mode(mode))
+        .with_context(|| format!("setting permissions {:o} on {}", mode, path.display()))
+}
+
+#[cfg(not(unix))]
+fn set_file_mode(_path: &Path, _mode: u32) -> Result<()> {
+    Ok(())
 }
 
 fn project_root() -> PathBuf {
@@ -414,6 +457,26 @@ mod tests {
         assert!(staging.0.join("usr/bin/typio").is_file());
         assert!(staging.0.join("usr/bin/typioctl").is_file());
         assert!(staging.0.join("usr/bin/typio-settings").is_file());
+        assert!(staging.0.join("usr/share/typio/engines").is_dir());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let bin_mode = fs::metadata(staging.0.join("usr/bin/typio"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            let svc_mode = fs::metadata(&service_file).unwrap().permissions().mode() & 0o777;
+            let dir_mode = fs::metadata(staging.0.join("usr/share/typio/engines"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(bin_mode, 0o755);
+            assert_eq!(svc_mode, 0o644);
+            assert_eq!(dir_mode, 0o755);
+        }
 
         uninstall_with_plan(prefix, Some(&staging.0), false, &plan).unwrap();
 

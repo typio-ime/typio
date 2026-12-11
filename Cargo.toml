@@ -17,7 +17,7 @@ members = [
 [workspace.package]
 edition = "2024"
 license = "MIT"
-repository = "https://github.com/ming2k/typio"
+repository = "https://github.com/typio-ime/typio"
 rust-version = "1.85"
 
 [workspace.dependencies]

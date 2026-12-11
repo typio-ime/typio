@@ -123,13 +123,24 @@ impl EngineManifest {
 
     /// Resolve the engine command and arguments against the manifest path.
     pub fn argv(&self, manifest_path: &Path) -> Result<Vec<String>, ManifestError> {
+        self.argv_with_search_dirs(manifest_path, &[])
+    }
+
+    /// Resolve the engine command and arguments against `manifest_path`,
+    /// searching `search_dirs` (in order) when `command` is a bare executable
+    /// name containing no path separator.
+    pub fn argv_with_search_dirs(
+        &self,
+        manifest_path: &Path,
+        search_dirs: &[&Path],
+    ) -> Result<Vec<String>, ManifestError> {
         let command = self
             .command
             .as_deref()
             .filter(|value| !value.is_empty())
             .ok_or_else(|| ManifestError::MissingCommand(manifest_path.to_path_buf()))?;
         let mut argv = Vec::with_capacity(1 + self.args.len());
-        argv.push(resolve_path_arg(manifest_path, command));
+        argv.push(resolve_command_in(manifest_path, command, search_dirs));
         argv.extend(
             self.args
                 .iter()
@@ -204,6 +215,38 @@ pub fn resolve_path_arg(manifest_path: &Path, value: &str) -> String {
         .join(value)
         .to_string_lossy()
         .into_owned()
+}
+
+/// Resolve an engine `command` against `manifest_path` and ordered `search_dirs`.
+///
+/// - Absolute paths and relative paths containing `/` follow manifest-relative
+///   semantics via [`resolve_path_arg`].
+/// - Bare executable names (no `/`) are probed across `search_dirs` in order;
+///   the first existing executable file wins, otherwise the bare name is
+///   returned intact for `$PATH` lookup.
+pub fn resolve_command_in(manifest_path: &Path, command: &str, search_dirs: &[&Path]) -> String {
+    if command.is_empty() || command.starts_with('/') || command.contains('/') {
+        return resolve_path_arg(manifest_path, command);
+    }
+    for dir in search_dirs {
+        let candidate = dir.join(command);
+        if is_executable_file(&candidate) {
+            return candidate.to_string_lossy().into_owned();
+        }
+    }
+    command.to_string()
+}
+
+#[cfg(unix)]
+fn is_executable_file(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    path.metadata()
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111 != 0))
+}
+
+#[cfg(not(unix))]
+fn is_executable_file(path: &Path) -> bool {
+    path.is_file()
 }
 
 /// Whether a filename is a source engine manifest rather than an installed copy.
@@ -321,5 +364,72 @@ required_files = ["model.int8.onnx", "tokens.txt"]
             spec.sha256.as_deref(),
             Some("7d1efa2138a65b0b488df37f8b89e3d91a60676e416f515b952358d83dfd347e")
         );
+    }
+
+    #[test]
+    fn resolves_bare_command_from_search_dirs_in_order() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!(
+            "typio-manifest-resolve-test-{}",
+            std::process::id()
+        ));
+        let first = root.join("first");
+        let second = root.join("second");
+        std::fs::create_dir_all(&first).unwrap();
+        std::fs::create_dir_all(&second).unwrap();
+
+        // A non-executable file in `first` must be skipped in favor of an
+        // executable in `second`.
+        let non_exec = first.join("typio-engine-mozc");
+        std::fs::write(&non_exec, b"not executable").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let in_second = second.join("typio-engine-mozc");
+        std::fs::write(&in_second, b"stub").unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&in_second, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let manifest = EngineManifest::parse(
+            r#"
+name = "mozc"
+type = "keyboard"
+protocol = "typio-engine-protocol"
+command = "typio-engine-mozc"
+"#,
+        )
+        .unwrap();
+
+        let argv = manifest
+            .argv_with_search_dirs(
+                Path::new("/usr/share/typio/engines/typio-engine-mozc.toml"),
+                &[first.as_path(), second.as_path()],
+            )
+            .unwrap();
+        assert_eq!(argv, vec![in_second.to_string_lossy().into_owned()]);
+
+        // Once executable, the first matching directory wins.
+        #[cfg(unix)]
+        std::fs::set_permissions(&non_exec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let argv = manifest
+            .argv_with_search_dirs(
+                Path::new("/usr/share/typio/engines/typio-engine-mozc.toml"),
+                &[first.as_path(), second.as_path()],
+            )
+            .unwrap();
+        assert_eq!(argv, vec![non_exec.to_string_lossy().into_owned()]);
+
+        // Missing binary falls back to bare name for $PATH resolution.
+        let argv = manifest
+            .argv_with_search_dirs(
+                Path::new("/usr/share/typio/engines/typio-engine-mozc.toml"),
+                &[root.join("missing").as_path()],
+            )
+            .unwrap();
+        assert_eq!(argv, vec!["typio-engine-mozc"]);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

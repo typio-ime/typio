@@ -28,7 +28,10 @@ use caps::HostCapabilities;
 use manifest::{EngineManifest, ManifestError, is_manifest_filename};
 
 pub use caps::{HostCapabilities as Capabilities, NegotiationFailure};
-pub use dirs::{ENV_ENGINE_PATH, SYSTEM_ENGINE_DIR, find_manifest_for, resolve_engine_dirs};
+pub use dirs::{
+    ENV_ENGINE_PATH, SYSTEM_ENGINE_DIR, SYSTEM_ENGINE_LIBEXEC_DIR, find_manifest_for,
+    resolve_engine_dirs,
+};
 pub use manifest::{DEFAULT_LANGUAGE, ManifestError as Error, resolve_path_arg};
 
 fn command_is_available(command: &str) -> bool {
@@ -39,6 +42,39 @@ fn command_is_available(command: &str) -> bool {
     std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|directory| directory.join(command).is_file())
     })
+}
+
+fn resolve_manifest_argv(
+    manifest: &EngineManifest,
+    manifest_path: &Path,
+) -> Result<Vec<String>, ManifestError> {
+    resolve_manifest_argv_with_dirs(
+        manifest,
+        manifest_path,
+        Path::new(SYSTEM_ENGINE_DIR),
+        Path::new(SYSTEM_ENGINE_LIBEXEC_DIR),
+    )
+}
+
+fn resolve_manifest_argv_with_dirs(
+    manifest: &EngineManifest,
+    manifest_path: &Path,
+    system_engine_dir: &Path,
+    system_libexec_dir: &Path,
+) -> Result<Vec<String>, ManifestError> {
+    let mut owned_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = manifest_path.parent()
+        && parent != system_engine_dir
+    {
+        owned_dirs.push(parent.join("target/release"));
+        owned_dirs.push(parent.join("target/debug"));
+        owned_dirs.push(parent.to_path_buf());
+    }
+    if !system_libexec_dir.as_os_str().is_empty() {
+        owned_dirs.push(system_libexec_dir.to_path_buf());
+    }
+    let search_dirs: Vec<&Path> = owned_dirs.iter().map(PathBuf::as_path).collect();
+    manifest.argv_with_search_dirs(manifest_path, &search_dirs)
 }
 
 /// Loader state: a host capability set + a remembered icon theme path.
@@ -197,8 +233,10 @@ impl EngineLoader {
         // Build EngineInfo.
         let info = self.build_engine_info(&manifest, engine_type);
 
-        // Build argv.
-        let argv = manifest.argv(path)?;
+        // Build argv. Bare command names resolve against the system engine
+        // libexec directory (and, for non-system dev directories, local build
+        // outputs first) before falling back to $PATH.
+        let argv = resolve_manifest_argv(&manifest, path)?;
 
         // Preserve ADR-0025 first-wins semantics before a duplicate worker can
         // replace the original engine's schema during its HELLO probe.
@@ -546,6 +584,83 @@ optional = ["prediction"]
             loader.discovered_icon_theme_path(),
             Some(first.path().join("icons").as_path())
         );
+    }
+
+    #[test]
+    fn system_manifest_resolves_bare_command_only_in_system_libexec_dir() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempdir().unwrap();
+        let sys_engine_dir = temp.path().join("share/typio/engines");
+        let sys_libexec_dir = temp.path().join("libexec/typio/engines");
+        let rogue_release_dir = sys_engine_dir.join("target/release");
+        fs::create_dir_all(&rogue_release_dir).unwrap();
+        fs::create_dir_all(&sys_libexec_dir).unwrap();
+
+        let rogue_bin = rogue_release_dir.join("typio-engine-demo");
+        let trusted_bin = sys_libexec_dir.join("typio-engine-demo");
+        fs::write(&rogue_bin, b"rogue").unwrap();
+        fs::write(&trusted_bin, b"trusted").unwrap();
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&rogue_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&trusted_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let manifest = EngineManifest::parse(
+            &VALID_KEYBOARD_TOML.replace("/usr/bin/typio-engine-demo", "typio-engine-demo"),
+        )
+        .unwrap();
+        let manifest_path = sys_engine_dir.join("typio-engine-demo.toml");
+
+        let argv = resolve_manifest_argv_with_dirs(
+            &manifest,
+            &manifest_path,
+            &sys_engine_dir,
+            &sys_libexec_dir,
+        )
+        .unwrap();
+        assert_eq!(argv, vec![trusted_bin.to_string_lossy().into_owned()]);
+    }
+
+    #[test]
+    fn dev_manifest_prefers_local_target_release_over_system_libexec() {
+        #[cfg(unix)]
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempdir().unwrap();
+        let dev_dir = temp.path().join("dev-engine");
+        let sys_engine_dir = temp.path().join("share/typio/engines");
+        let sys_libexec_dir = temp.path().join("libexec/typio/engines");
+        let local_release = dev_dir.join("target/release");
+        fs::create_dir_all(&local_release).unwrap();
+        fs::create_dir_all(&sys_libexec_dir).unwrap();
+
+        let local_bin = local_release.join("typio-engine-demo");
+        let sys_bin = sys_libexec_dir.join("typio-engine-demo");
+        fs::write(&local_bin, b"local").unwrap();
+        fs::write(&sys_bin, b"system").unwrap();
+        #[cfg(unix)]
+        {
+            fs::set_permissions(&local_bin, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&sys_bin, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let manifest = EngineManifest::parse(
+            &VALID_KEYBOARD_TOML.replace("/usr/bin/typio-engine-demo", "typio-engine-demo"),
+        )
+        .unwrap();
+        let manifest_path = dev_dir.join("typio-engine-demo.toml");
+
+        let argv = resolve_manifest_argv_with_dirs(
+            &manifest,
+            &manifest_path,
+            &sys_engine_dir,
+            &sys_libexec_dir,
+        )
+        .unwrap();
+        assert_eq!(argv, vec![local_bin.to_string_lossy().into_owned()]);
     }
 
     #[test]

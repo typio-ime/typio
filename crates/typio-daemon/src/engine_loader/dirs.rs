@@ -28,6 +28,17 @@ pub const SYSTEM_ENGINE_DIR: &str = match option_env!("TYPIO_ENGINE_DIR") {
     None => "/usr/local/share/typio/engines",
 };
 
+/// The compile-time system directory for private engine worker binaries.
+///
+/// Bare `command` names in engine manifests (e.g. `command = "typio-engine-mozc"`)
+/// are resolved here before falling back to `$PATH`, so engine manifests stay
+/// distro-agnostic regardless of whether a distribution installs workers under
+/// `/usr/libexec` or `/usr/lib`.
+pub const SYSTEM_ENGINE_LIBEXEC_DIR: &str = match option_env!("TYPIO_ENGINE_LIBEXEC_DIR") {
+    Some(s) => s,
+    None => "/usr/local/libexec/typio/engines",
+};
+
 /// Environment variable name for the colon-separated override path.
 pub const ENV_ENGINE_PATH: &str = "TYPIO_ENGINE_PATH";
 
