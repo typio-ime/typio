@@ -24,6 +24,8 @@ cargo run -p typio-engine-check --bin typio-engine-check -- \
 typio-engine-check <typio-engine-*.toml> [options]
 
     --package <dir>    Override the package root for resource checks
+    --model-dir <dir>  Copy regular files into isolated data/typio/<engine>/
+    --audio-f32 <file> Use raw 16 kHz mono little-endian f32 speech
     --only <dims>      Comma-separated: protocol,behavior,resource
     --check <name>     Run/report one named check
     --list             List dimensions

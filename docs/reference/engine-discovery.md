@@ -37,10 +37,11 @@
 | `description` | No | No | Short description |
 | `author` | No | No | Engine author or vendor |
 | `icon` | No | No | Freedesktop icon name |
-| `language` | No | No | [BCP 47](https://www.rfc-editor.org/info/bcp47) language tag ([format spec](configuration.md)); default `und`; superseded by `languages` ([ADR-0031](../adr/0031-language-first-switching-surface.md)) |
-| `languages` | No | No | TOML array of [BCP 47](https://www.rfc-editor.org/info/bcp47) tags ([format spec](configuration.md)), ordered, primary first; `"mul"` declares every language; wins over `language` when both are present |
+| `languages` | No | No | TOML array of [BCP 47](https://www.rfc-editor.org/info/bcp47) tags ([format spec](configuration.md)), ordered, primary first; `"mul"` declares every language |
 | `required` | No | No | Required capability array |
 | `optional` | No | No | Optional capability array |
+| `[sandbox]` | No | No | `network` (default false), `read_paths`, `write_paths`, optional `max_memory_mb` |
+| `[assets.<name>]` | No | Per asset | External asset metadata, download URL, target directory and required files |
 
 ## Engine Protocol
 
@@ -49,9 +50,10 @@
 | Protocol | Typio Engine Protocol |
 | Manifest value | `protocol = "typio-engine-protocol"` |
 | Transport | Private fd 3 channel passed to the engine process |
-| Maximum frame payload | 8 MiB |
+| Maximum frame payload | 32 MiB |
 | EngineHello / HostHello handshake timeout | 5 seconds |
-| Key and availability timeout | 100 milliseconds |
+| Key timeout | 50 milliseconds |
+| Availability and cancel timeout | 100 milliseconds |
 | Initialization timeout | 60 seconds |
 | Config-reload and command-invoke timeout | 5 seconds |
 | Voice `process-audio` timeout | 120 seconds |

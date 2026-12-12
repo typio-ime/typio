@@ -1,15 +1,15 @@
 //! Candidate panel — Optics gfx CPU (software) rendering + host-managed SHM buffer.
 //!
-//! `optics-gfx`'s CPU-backed canvas (`optics_gfx_canvas_create` with the CPU backend)
-//! rasterises the panel background, selection highlight and text on the host — no Vulkan device, surface,
-//! swapchain or dma-buf. Text is shaped by `optics-text` and drawn into the same
-//! canvas pass via the host-coverage glyph path (ADR-0019). The composited
-//! RGBA8 framebuffer returned from `optics_gfx_canvas_cpu_pixels` is byte-swapped
-//! into a host-owned `wl_shm` `wl_buffer` (RGBA→ARGB8888) and attached to the
-//! popup `wl_surface`.
+//! `optics-gfx`'s CPU-backed [`Canvas::new_cpu`] rasterises the panel
+//! background, selection highlight and text on the host — no Vulkan device,
+//! surface, swapchain or dma-buf. Text is shaped by `optics-text` and drawn
+//! into the same canvas session via the host-coverage glyph path (ADR-0019).
+//! The composited RGBA8 framebuffer is read directly via
+//! `optics_gfx_canvas_read_pixels` and byte-swapped into a host-owned `wl_shm`
+//! `wl_buffer` (RGBA→ARGB8888) attached to the popup `wl_surface`.
 //!
 //! ```text
-//! optics gfx CPU canvas (bg + highlight + text)  →  optics_gfx_canvas_cpu_pixels (RGBA8 premul)
+//! optics gfx CPU canvas (bg + highlight + text)  →  optics_gfx_canvas_read_pixels (RGBA8 premul)
 //!   → present_shm: RGBA→ARGB8888 (byte-swap) straight into a free ShmBuffer
 //!     → wl_surface.attach + damage + commit (raw FFI, returns instantly)
 //! ```
@@ -20,13 +20,9 @@ use std::hash::{Hash, Hasher};
 use std::ptr;
 use std::time::Instant;
 
-use gfx_sys::{
-    optics_gfx_canvas, optics_gfx_canvas_begin, optics_gfx_canvas_cpu_pixels,
-    optics_gfx_canvas_create, optics_gfx_canvas_end, optics_gfx_canvas_release,
-    optics_gfx_color_rgba, optics_gfx_error_info, optics_gfx_get_last_error, optics_gfx_rect,
-    optics_gfx_result,
+use optics_gfx::{
+    Canvas, CanvasCommands, CanvasPassOptions, CanvasSession, Error as GfxError, rgba,
 };
-use optics_gfx::sys as gfx_sys;
 use wayland_client::protocol::wl_shm;
 use wayland_client::{Proxy, QueueHandle};
 use wayland_sys::{
@@ -38,12 +34,11 @@ use crate::PanelFontConfig;
 use crate::protocols::viewporter::wp_viewport::WpViewport;
 use crate::text_raster::{TextMetrics, TextRaster};
 
-/// Open a Panel CPU pass that *clears* to transparent.
+/// Open a Panel CPU pass that *clears* the whole destination to transparent.
 ///
-/// The pass must clear, not merely load. `optics_gfx_canvas_begin(canvas, NULL)`
-/// selects the "load" path: the CPU backend leaves the existing float
-/// framebuffer untouched, and `ensure_canvas` keeps one canvas alive across
-/// resizes, so whatever was drawn last frame survives into this one.
+/// The pass must clear, not merely load: leaving `clear: None` preserves the
+/// existing float framebuffer, and `ensure_canvas` keeps one canvas alive
+/// across resizes, so whatever was drawn last frame survives into this one.
 ///
 /// The opaque panel body only paints `content_w_logical - 2` wide, while the
 /// framebuffer is the *retained* (quantised) extent, which is usually larger.
@@ -57,63 +52,49 @@ use crate::text_raster::{TextMetrics, TextRaster};
 /// Clearing to transparent (not to the panel body colour) is deliberate: the
 /// corner arcs must stay transparent so the rounded geometry actually reaches
 /// the compositor, and the body fill then draws over the cleared interior.
-///
-/// # Safety
-/// `canvas` must be a live CPU canvas that is not already recording.
-unsafe fn begin_panel_pass(canvas: *mut optics_gfx_canvas) -> bool {
-    // SAFETY: the caller guarantees a live, non-recording CPU canvas; the
-    // colour is a value type and `pass` outlives the `optics_gfx_canvas_begin` call.
-    unsafe {
-        let clear = optics_gfx_color_rgba(0, 0, 0, 0);
-        let pass = gfx_sys::optics_gfx_canvas_pass_desc {
-            type_: gfx_sys::optics_gfx_struct_type::OPTICS_GFX_TYPE_CANVAS_PASS_DESC,
-            clear_color: &clear,
-            // The Panel repaints its whole extent on every composition change.
-            // Optics's v0.0.75+ damage vocabulary distinguishes "the whole
-            // destination is new" (`clear_extent`) from an empty damage set,
-            // so state the intent instead of relying on the inference.
-            clear_extent: true,
+/// An empty `damage` list covers the full framebuffer extent.
+fn begin_panel_pass(canvas: &mut Canvas) -> Result<CanvasSession<'_, ()>, GfxError> {
+    canvas.begin_session(
+        (),
+        CanvasPassOptions {
+            clear: Some(rgba(0, 0, 0, 0)),
             ..Default::default()
-        };
-        gfx_result_is_ok(optics_gfx_canvas_begin(canvas, &pass))
-    }
+        },
+    )
 }
 
-/// Draw a filled rounded rectangle through Optics gfx's geometry/brush API.
-///
-/// # Safety
-/// `canvas` must be live with an open CPU pass.
-unsafe fn draw_rounded_background(
-    canvas: *mut optics_gfx_canvas,
-    rect: optics_gfx_rect,
-    radius: f32,
-    color: gfx_sys::optics_gfx_color,
+/// Draw the opaque rounded-rect panel body over the content rect (logical).
+fn draw_panel_background(
+    session: &CanvasCommands<'_>,
+    content_w_logical: i32,
+    content_h_logical: i32,
 ) {
-    let mut geometry = gfx_sys::optics_gfx_geometry {
-        kind: gfx_sys::optics_gfx_geom_kind::OPTICS_GFX_GEOM_RRECT,
-        ..Default::default()
+    let w = content_w_logical as f32 - 2.0;
+    let h = content_h_logical as f32 - 2.0;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    session.fill_rrect(1.0, 1.0, w, h, 8.0, 0.0, rgba(28, 28, 32, 255));
+}
+
+/// Borrow the CPU canvas's premultiplied RGBA8 framebuffer without copying
+/// into an intermediate `Vec`, for zero-allocation byte-swapping into `wl_shm`.
+fn borrow_canvas_pixels(canvas: &Canvas) -> Option<(u32, u32, u32, &[u8])> {
+    let (mut w, mut h, mut stride) = (0u32, 0u32, 0u32);
+    // SAFETY: `canvas` is a live owned CPU canvas outside any active pass;
+    // the returned buffer stays valid until the next mutable canvas call,
+    // which the shared `&Canvas` borrow enforces at compile time.
+    let ptr = unsafe {
+        optics_gfx::sys::optics_gfx_canvas_read_pixels(canvas.as_raw(), &mut w, &mut h, &mut stride)
     };
-    geometry.__bindgen_anon_1.rrect = gfx_sys::optics_gfx_geom_rrect_data {
-        rect,
-        radii: gfx_sys::optics_gfx_corner_radii {
-            tl: radius,
-            tr: radius,
-            br: radius,
-            bl: radius,
-        },
-        curvature: 0.0,
-    };
-    let mut brush = gfx_sys::optics_gfx_brush {
-        kind: gfx_sys::optics_gfx_brush_kind::OPTICS_GFX_BRUSH_SOLID,
-        opacity: 1.0,
-        ..Default::default()
-    };
-    brush.__bindgen_anon_1.solid = gfx_sys::optics_gfx_brush_solid_data { color };
-    let opts = gfx_sys::optics_gfx_canvas_draw_geometry_opts {
-        geom: &geometry,
-        brush: &brush,
-    };
-    unsafe { gfx_sys::optics_gfx_canvas_draw_geometry(canvas, &opts) };
+    if ptr.is_null() {
+        return None;
+    }
+    let len = (h as usize).checked_mul(stride as usize)?;
+    // SAFETY: `optics_gfx_canvas_read_pixels` guarantees `h * stride` readable
+    // bytes while `canvas` is not mutated or dropped.
+    let pixels = unsafe { std::slice::from_raw_parts(ptr, len) };
+    Some((w, h, stride, pixels))
 }
 
 /// Framebuffer width quantum when exact cropping is available through viewporter.
@@ -178,7 +159,7 @@ impl LayoutCacheKey {
 
 /// A candidate panel backed by Optics gfx software rendering and Wayland SHM.
 pub struct Panel {
-    canvas: *mut optics_gfx_canvas,
+    canvas: Option<Canvas>,
     canvas_w: u32,
     canvas_h: u32,
     canvas_scale: f32,
@@ -226,7 +207,7 @@ impl Panel {
         }
 
         Ok(Self {
-            canvas: ptr::null_mut(),
+            canvas: None,
             canvas_w: 0,
             canvas_h: 0,
             canvas_scale: 1.0,
@@ -285,66 +266,30 @@ impl Panel {
 
     /// (Re)create the CPU canvas when framebuffer size or scale changed.
     fn ensure_canvas(&mut self) -> bool {
-        if !self.canvas.is_null()
+        if self.canvas.is_some()
             && self.canvas_w == self.width
             && self.canvas_h == self.height
             && (self.canvas_scale - self.scale).abs() < 0.001
         {
             return true;
         }
-        unsafe {
-            if !self.canvas.is_null() {
-                optics_gfx_canvas_release(self.canvas);
-                self.canvas = ptr::null_mut();
+        self.canvas = None;
+        match Canvas::new_cpu(self.width.max(1), self.height.max(1), self.scale.max(0.1)) {
+            Ok(canvas) => {
+                self.canvas = Some(canvas);
+                self.canvas_w = self.width;
+                self.canvas_h = self.height;
+                self.canvas_scale = self.scale;
+                true
             }
-            let mut canvas: *mut optics_gfx_canvas = ptr::null_mut();
-            let desc = gfx_sys::optics_gfx_canvas_desc {
-                type_: gfx_sys::optics_gfx_struct_type::OPTICS_GFX_TYPE_CANVAS_DESC,
-                backend: gfx_sys::optics_gfx_canvas_backend_kind::OPTICS_GFX_CANVAS_BACKEND_CPU,
-                width: self.width.max(1),
-                height: self.height.max(1),
-                scale: self.scale.max(0.1),
-                ..Default::default()
-            };
-            let r = optics_gfx_canvas_create(&desc, &mut canvas);
-            if !gfx_result_is_ok(r) || canvas.is_null() {
+            Err(error) => {
                 tracing::warn!(
                     target: "typio.panel.cpu",
-                    error = %gfx_last_error_string("optics_gfx_canvas_create"),
-                    "optics_gfx_canvas_create failed on resize"
+                    %error,
+                    "Canvas::new_cpu failed on resize"
                 );
-                return false;
+                false
             }
-            self.canvas = canvas;
-            self.canvas_w = self.width;
-            self.canvas_h = self.height;
-            self.canvas_scale = self.scale;
-        }
-        true
-    }
-
-    /// Draw the opaque rounded-rect panel body over the content rect (logical).
-    ///
-    /// # Safety
-    /// `self.canvas` must be a live CPU canvas currently inside an
-    /// `optics_gfx_canvas_begin` / `optics_gfx_canvas_end` pair.
-    unsafe fn draw_panel_background(&mut self) {
-        let w = self.content_w_logical as f32 - 2.0;
-        let h = self.content_h_logical as f32 - 2.0;
-        if w <= 0.0 || h <= 0.0 {
-            return;
-        }
-        let rect = optics_gfx_rect {
-            x: 1.0,
-            y: 1.0,
-            w,
-            h,
-        };
-        // SAFETY: the caller guarantees `self.canvas` is live and the CPU pass
-        // is open; the colour is a value type.
-        unsafe {
-            let bg = optics_gfx_color_rgba(28, 28, 32, 255);
-            draw_rounded_background(self.canvas, rect, 8.0, bg);
         }
     }
 
@@ -399,11 +344,14 @@ impl Panel {
         // Text draws inside the pass via the text layer's host-coverage path
         // (ADR-0019); the canvas content-scale transform maps logical quads
         // onto physical pixels, so text uses logical coords like the fills.
-        unsafe {
-            if !begin_panel_pass(self.canvas) {
+        {
+            let Some(canvas) = self.canvas.as_mut() else {
                 return false;
-            }
-            self.draw_panel_background();
+            };
+            let Ok(session) = begin_panel_pass(canvas) else {
+                return false;
+            };
+            draw_panel_background(&session, self.content_w_logical, self.content_h_logical);
             let mut cx = PANEL_PADDING;
             let y = PANEL_PADDING;
             let row_height = candidate_row_height(&self.last_layout);
@@ -413,18 +361,7 @@ impl Panel {
                 let iw =
                     CANDIDATE_ITEM_X_PADDING * 2.0 + num_m.width + CANDIDATE_NUMBER_GAP + m.width;
                 if i == selected {
-                    let hi = optics_gfx_color_rgba(56, 84, 160, 255);
-                    draw_rounded_background(
-                        self.canvas,
-                        optics_gfx_rect {
-                            x: cx,
-                            y,
-                            w: iw,
-                            h: row_height,
-                        },
-                        4.0,
-                        hi,
-                    );
+                    session.fill_rrect(cx, y, iw, row_height, 4.0, 0.0, rgba(56, 84, 160, 255));
                 }
                 cx += iw + CANDIDATE_ITEM_GAP;
             }
@@ -445,7 +382,7 @@ impl Panel {
                 let label = candidate_number_label(i);
                 let number_str = std::str::from_utf8(&label).unwrap_or("");
                 self.text.draw(
-                    self.canvas,
+                    &session,
                     number_x,
                     number_top,
                     number_str,
@@ -453,7 +390,7 @@ impl Panel {
                     NUMBER_COLOR,
                 );
                 self.text.draw(
-                    self.canvas,
+                    &session,
                     main_x,
                     text_top,
                     candidate,
@@ -470,7 +407,7 @@ impl Panel {
                 let row_height = candidate_row_height(&self.last_layout);
                 let text_top = y + (row_height - m.height).max(0.0) / 2.0;
                 self.text.draw(
-                    self.canvas,
+                    &session,
                     cx,
                     text_top,
                     OVERFLOW_MARKER,
@@ -478,7 +415,14 @@ impl Panel {
                     NUMBER_COLOR,
                 );
             }
-            optics_gfx_canvas_end(self.canvas);
+            if let Err(error) = session.end() {
+                tracing::warn!(
+                    target: "typio.panel.cpu",
+                    %error,
+                    "candidate panel CPU pass failed"
+                );
+                return false;
+            }
         }
         let draw_us = draw_start.map(|t| t.elapsed().as_micros()).unwrap_or(0);
 
@@ -681,7 +625,9 @@ impl Panel {
         let vp = self.viewport.is_some();
         let scale = self.scale;
         let ws = self.wl_surface;
-        let canvas = self.canvas;
+        let Some(canvas) = self.canvas.as_ref() else {
+            return false;
+        };
 
         let Some(pool) = self.shm_pool.as_mut() else {
             return false;
@@ -698,30 +644,24 @@ impl Panel {
         let dst_len = buf.pixel_len();
 
         let read_start = trace_perf.then(Instant::now);
-        let (mut w, mut h, mut stride) = (0u32, 0u32, 0u32);
-        let px = unsafe { optics_gfx_canvas_cpu_pixels(canvas, &mut w, &mut h, &mut stride) };
-        if px.is_null() {
+        let Some((_w, _h, _stride, src)) = borrow_canvas_pixels(canvas) else {
             return false;
-        }
+        };
         let read_pixels_us = read_start.map(|t| t.elapsed().as_micros()).unwrap_or(0);
 
         let swap_start = trace_perf.then(Instant::now);
-        unsafe {
-            // Read the optics-gfx canvas framebuffer straight off the canvas and
-            // byte-swap premultiplied RGBA8 → Wayland ARGB8888 (LE B,G,R,A)
-            // in a single pass into the SHM backing store — no intermediate copy.
-            let src_len = (h as usize) * (stride as usize);
-            let src = std::slice::from_raw_parts(px, src_len);
-            let dstm = std::slice::from_raw_parts_mut(dst, dst_len);
-            let n = src_len.min(dst_len);
-            let mut i = 0;
-            while i + 4 <= n {
-                dstm[i] = src[i + 2]; // B
-                dstm[i + 1] = src[i + 1]; // G
-                dstm[i + 2] = src[i]; // R
-                dstm[i + 3] = src[i + 3]; // A
-                i += 4;
-            }
+        // Read the optics-gfx canvas framebuffer straight off the canvas and
+        // byte-swap premultiplied RGBA8 → Wayland ARGB8888 (LE B,G,R,A)
+        // in a single pass into the SHM backing store — no intermediate copy.
+        let dstm = unsafe { std::slice::from_raw_parts_mut(dst, dst_len) };
+        let n = src.len().min(dst_len);
+        let mut i = 0;
+        while i + 4 <= n {
+            dstm[i] = src[i + 2]; // B
+            dstm[i + 1] = src[i + 1]; // G
+            dstm[i + 2] = src[i]; // R
+            dstm[i + 3] = src[i + 3]; // A
+            i += 4;
         }
         let swap_us = swap_start.map(|t| t.elapsed().as_micros()).unwrap_or(0);
         buf.mark_busy();
@@ -779,17 +719,20 @@ impl Panel {
         if !self.ensure_canvas() {
             return false;
         }
-        unsafe {
-            if !begin_panel_pass(self.canvas) {
+        {
+            let Some(canvas) = self.canvas.as_mut() else {
                 return false;
-            }
-            self.draw_panel_background();
+            };
+            let Ok(session) = begin_panel_pass(canvas) else {
+                return false;
+            };
+            draw_panel_background(&session, self.content_w_logical, self.content_h_logical);
 
             // Text draws inside the pass (host-coverage path, logical coords).
             let text_y =
                 BANNER_PADDING + (self.font.banner_size_px() * 1.3 - m.height).max(0.0) / 2.0;
             self.text.draw(
-                self.canvas,
+                &session,
                 BANNER_PADDING,
                 text_y,
                 &shown,
@@ -797,7 +740,14 @@ impl Panel {
                 TEXT_COLOR,
             );
 
-            optics_gfx_canvas_end(self.canvas);
+            if let Err(error) = session.end() {
+                tracing::warn!(
+                    target: "typio.panel.cpu",
+                    %error,
+                    "status banner CPU pass failed"
+                );
+                return false;
+            }
         }
 
         self.present_shm(buffer_index)
@@ -923,17 +873,6 @@ impl ViewportMapping {
     }
 }
 
-impl Drop for Panel {
-    fn drop(&mut self) {
-        unsafe {
-            if !self.canvas.is_null() {
-                optics_gfx_canvas_release(self.canvas);
-                self.canvas = ptr::null_mut();
-            }
-        }
-    }
-}
-
 fn candidate_number_label(index: usize) -> std::borrow::Cow<'static, [u8]> {
     match index {
         0 => std::borrow::Cow::Borrowed(b"1"),
@@ -1040,33 +979,6 @@ unsafe fn wl_surface_attach_commit(
         let mut commit_args: [wl_argument; 0] = [];
         wl_proxy_marshal_array(surface, 6, commit_args.as_mut_ptr());
     }
-}
-
-// ── Helpers ───────────────────────────────────────────────────────────────
-
-/// True iff an `optics_gfx` call reported success.
-///
-/// `optics_gfx_result` is a real `#[repr(u32)]` C enum in the bindings, so it is
-/// compared directly. The previous helper was generic over `T` and recovered
-/// the discriminant with `transmute_copy`, which silently reinterpreted the
-/// first four bytes of whatever it was handed — unsound for any argument that
-/// was not `optics_gfx_result`, and invisible to the type checker when a call site
-/// changed.
-fn gfx_result_is_ok(r: optics_gfx_result) -> bool {
-    r == optics_gfx_result::OPTICS_GFX_OK
-}
-
-fn gfx_last_error_string(function: &str) -> String {
-    let mut info: optics_gfx_error_info = unsafe { std::mem::zeroed() };
-    unsafe { optics_gfx_get_last_error(&mut info) };
-    let msg = if info.message.is_null() {
-        "(no message)".to_string()
-    } else {
-        unsafe { std::ffi::CStr::from_ptr(info.message) }
-            .to_string_lossy()
-            .into_owned()
-    };
-    format!("{function} failed: {msg}")
 }
 
 #[cfg(test)]
@@ -1203,7 +1115,7 @@ mod tests {
     #[test]
     fn unavailable_shm_skips_canvas_allocation_and_draw() {
         let mut panel = Panel {
-            canvas: ptr::null_mut(),
+            canvas: None,
             canvas_w: 0,
             canvas_h: 0,
             canvas_scale: 1.0,
@@ -1227,26 +1139,15 @@ mod tests {
         };
 
         assert!(!panel.draw_candidates(&["candidate".to_string()], 0, 1));
-        assert!(panel.canvas.is_null());
+        assert!(panel.canvas.is_none());
     }
 
-    #[test]
-    fn gfx_last_error_string_is_readable() {
-        let s = gfx_last_error_string("test_function");
-        assert!(s.contains("test_function"));
-    }
-
-    /// Alpha of one pixel in the canvas framebuffer.
-    ///
-    /// # Safety
-    /// `canvas` must be a live CPU canvas already ended for this frame.
-    unsafe fn alpha_at(canvas: *mut optics_gfx_canvas, x: u32, y: u32) -> u8 {
-        let (mut w, mut h, mut stride) = (0u32, 0u32, 0u32);
-        let px = unsafe { optics_gfx_canvas_cpu_pixels(canvas, &mut w, &mut h, &mut stride) };
-        if px.is_null() || x >= w || y >= h {
+    /// Alpha of one pixel in a CPU pixel snapshot.
+    fn alpha_at(pixels: &[u8], width: u32, height: u32, stride: u32, x: u32, y: u32) -> u8 {
+        if x >= width || y >= height {
             return 0;
         }
-        unsafe { *px.add((y * stride + x * 4 + 3) as usize) }
+        pixels[(y * stride + x * 4 + 3) as usize]
     }
 
     /// A shrinking panel must not composite the previous frame's corner arcs.
@@ -1264,88 +1165,67 @@ mod tests {
     /// checked too.
     #[test]
     fn shrinking_panel_keeps_rounded_corners() {
-        // SAFETY: a private CPU canvas, released before the test returns.
-        unsafe {
-            let mut canvas: *mut optics_gfx_canvas = ptr::null_mut();
-            let desc = gfx_sys::optics_gfx_canvas_desc {
-                type_: gfx_sys::optics_gfx_struct_type::OPTICS_GFX_TYPE_CANVAS_DESC,
-                backend: gfx_sys::optics_gfx_canvas_backend_kind::OPTICS_GFX_CANVAS_BACKEND_CPU,
-                width: 256,
-                height: 64,
-                scale: 1.0,
-                ..Default::default()
-            };
-            let created = optics_gfx_canvas_create(&desc, &mut canvas);
-            assert!(gfx_result_is_ok(created) && !canvas.is_null());
+        let mut canvas = Canvas::new_cpu(256, 64, 1.0).expect("create CPU canvas");
 
-            // Mirror the Panel's own body geometry: rect (1,1,w-2,h-2), r=8.
-            let draw_body = |w: f32, h: f32| {
-                assert!(begin_panel_pass(canvas));
-                draw_rounded_background(
-                    canvas,
-                    optics_gfx_rect {
-                        x: 1.0,
-                        y: 1.0,
-                        w: w - 2.0,
-                        h: h - 2.0,
-                    },
-                    8.0,
-                    optics_gfx_color_rgba(28, 28, 32, 255),
-                );
-                assert!(gfx_result_is_ok(optics_gfx_canvas_end(canvas)));
-            };
+        // Mirror the Panel's own body geometry: rect (1,1,w-2,h-2), r=8.
+        let mut draw_body = |w: f32, h: f32| {
+            let session = begin_panel_pass(&mut canvas).expect("begin panel pass");
+            session.fill_rrect(1.0, 1.0, w - 2.0, h - 2.0, 8.0, 0.0, rgba(28, 28, 32, 255));
+            session.end().expect("end panel pass");
+        };
 
-            // A wide page fills most of the retained buffer...
-            draw_body(240.0, 40.0);
-            // ...then the next page is much narrower: body spans x 1..=79, y 1..=39.
-            draw_body(80.0, 40.0);
+        // A wide page fills most of the retained buffer...
+        draw_body(240.0, 40.0);
+        // ...then the next page is much narrower: body spans x 1..=79, y 1..=39.
+        draw_body(80.0, 40.0);
 
-            // 1. All four corners of the narrow body are transparent, so the
-            //    compositor shows a rounded corner rather than a square one.
-            for (x, y, name) in [
-                (0u32, 0u32, "top-left"),
-                (79, 0, "top-right"),
-                (0, 39, "bottom-left"),
-                (79, 39, "bottom-right"),
-            ] {
-                assert_eq!(
-                    alpha_at(canvas, x, y),
-                    0,
-                    "{name} corner is not rounded: the previous frame's arc survived"
-                );
-            }
+        let (width, height, stride, pixels) = canvas.read_pixels().expect("read CPU pixels");
 
-            // 2. The body is actually painted — guards against asserting
-            //    transparency on an empty canvas.
+        // 1. All four corners of the narrow body are transparent, so the
+        //    compositor shows a rounded corner rather than a square one.
+        for (x, y, name) in [
+            (0u32, 0u32, "top-left"),
+            (79, 0, "top-right"),
+            (0, 39, "bottom-left"),
+            (79, 39, "bottom-right"),
+        ] {
             assert_eq!(
-                alpha_at(canvas, 40, 20),
-                255,
-                "panel body interior is not opaque (nothing was drawn)"
+                alpha_at(&pixels, width, height, stride, x, y),
+                0,
+                "{name} corner is not rounded: the previous frame's arc survived"
             );
-
-            // 3. The rounded corner is antialiased, not a hard clip. Locate
-            //    partial coverage anywhere on the top-left arc instead of
-            //    pinning one pixel: the exact boundary pixel belongs to the
-            //    rasteriser's coverage convention, not to the Panel contract.
-            let arc_antialiased = (1..=9).any(|x| {
-                (1..=9).any(|y| {
-                    let alpha = alpha_at(canvas, x, y);
-                    alpha > 0 && alpha < 255
-                })
-            });
-            assert!(
-                arc_antialiased,
-                "top-left corner arc has no partially covered pixels"
-            );
-
-            // 4. Nothing from the wider frame survives past the new body.
-            let stale = (80..256).filter(|&x| alpha_at(canvas, x, 20) > 0).count();
-            assert_eq!(
-                stale, 0,
-                "{stale} px of the previous frame leaked past the body"
-            );
-
-            optics_gfx_canvas_release(canvas);
         }
+
+        // 2. The body is actually painted — guards against asserting
+        //    transparency on an empty canvas.
+        assert_eq!(
+            alpha_at(&pixels, width, height, stride, 40, 20),
+            255,
+            "panel body interior is not opaque (nothing was drawn)"
+        );
+
+        // 3. The rounded corner is antialiased, not a hard clip. Locate
+        //    partial coverage anywhere on the top-left arc instead of
+        //    pinning one pixel: the exact boundary pixel belongs to the
+        //    rasteriser's coverage convention, not to the Panel contract.
+        let arc_antialiased = (1..=9).any(|x| {
+            (1..=9).any(|y| {
+                let alpha = alpha_at(&pixels, width, height, stride, x, y);
+                alpha > 0 && alpha < 255
+            })
+        });
+        assert!(
+            arc_antialiased,
+            "top-left corner arc has no partially covered pixels"
+        );
+
+        // 4. Nothing from the wider frame survives past the new body.
+        let stale = (80..256)
+            .filter(|&x| alpha_at(&pixels, width, height, stride, x, 20) > 0)
+            .count();
+        assert_eq!(
+            stale, 0,
+            "{stale} px of the previous frame leaked past the body"
+        );
     }
 }

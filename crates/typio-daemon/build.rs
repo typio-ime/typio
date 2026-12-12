@@ -62,12 +62,10 @@ fn main() {
     let enable_voice = env::var("CARGO_FEATURE_VOICE").is_ok();
     let have_gfx = enable_wayland;
 
-    // The daemon depends on the safe `optics-gfx` and `optics-text` crates, so
-    // the `-sys` crates' `links` metadata is not directly visible here.
-    // Re-derive the Meson build-tree rpaths from the same variables the
-    // bindings consume, so the daemon and its test harnesses load the libraries
-    // bindgen saw rather than a stale system install.
-    emit_optics_rpaths();
+    // Relay the rpath metadata republished by `optics-text` and `optics-gfx`
+    // when Optics is linked dynamically so the daemon and its test harnesses
+    // load the libraries bindgen saw rather than a stale system install.
+    relay_optics_rpaths(&["DEP_OPTICS_TEXT_RS_RPATHS", "DEP_OPTICS_GFX_RS_RPATHS"]);
 
     // Emit env vars for option_env!() consumption at compile time.
     println!("cargo:rustc-env=TYPIO_VERSION={version}");
@@ -157,7 +155,6 @@ fn main() {
     println!("cargo:rerun-if-env-changed=TYPIO_INSTALL_DATADIR");
     println!("cargo:rerun-if-env-changed=TYPIO_ENGINE_DIR");
     println!("cargo:rerun-if-env-changed=TYPIO_ENGINE_LIBEXEC_DIR");
-    rerun_on_optics_paths();
 }
 
 fn escape_str(s: &str) -> String {

@@ -2,11 +2,14 @@
 
 use super::super::{EngineError, Result};
 use super::engine_protocol::{
-    ENGINE_PROTOCOL_FD, Frame, PROTOCOL_MAJOR, PROTOCOL_MINOR, read_frame, write_frame,
+    ENGINE_PROTOCOL_FD, EngineEvent, Frame, MessageType, PROTOCOL_MAJOR, PROTOCOL_MINOR,
+    read_frame, write_frame,
 };
 use super::sandbox::{PreparedSandbox, apply_in_child};
+use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command as ProcessCommand, Stdio};
@@ -20,12 +23,12 @@ use typio_engine_manifest::SandboxPolicy;
 /// nonblocking descriptor makes the deadline local to the current transaction
 /// and matches the conformance runner's behavior.
 struct DeadlineChannel<'a> {
-    stream: &'a mut UnixStream,
+    stream: &'a mut File,
     deadline: Instant,
 }
 
 impl<'a> DeadlineChannel<'a> {
-    fn new(stream: &'a mut UnixStream, timeout: Duration) -> Self {
+    fn new(stream: &'a mut File, timeout: Duration) -> Self {
         Self {
             stream,
             deadline: Instant::now() + timeout,
@@ -104,28 +107,47 @@ impl Write for DeadlineChannel<'_> {
 }
 
 /// Read one complete protocol frame within `timeout`.
-pub(crate) fn read_frame_with_timeout(stream: &mut UnixStream, timeout: Duration) -> Result<Frame> {
+pub fn read_frame_with_timeout(stream: &mut File, timeout: Duration) -> Result<Frame> {
     read_frame(&mut DeadlineChannel::new(stream, timeout))
 }
 
+/// Consume events without extending the deadline for the pending response.
+pub fn read_response(stream: &mut File, timeout: Duration) -> Result<Frame> {
+    let mut channel = DeadlineChannel::new(stream, timeout);
+    loop {
+        if Instant::now() >= channel.deadline {
+            return Err(EngineError::Transport(
+                "engine response deadline expired".into(),
+            ));
+        }
+        let frame = read_frame(&mut channel)?;
+        if frame.message_type != MessageType::Event {
+            return Ok(frame);
+        }
+        EngineEvent::decode(&frame.payload)
+            .map_err(|error| EngineError::Transport(format!("invalid engine event: {error}")))?;
+    }
+}
+
 /// Write one complete protocol frame within `timeout`.
-pub(crate) fn write_frame_with_timeout(
-    stream: &mut UnixStream,
-    frame: &Frame,
-    timeout: Duration,
-) -> Result<()> {
+pub fn write_frame_with_timeout(stream: &mut File, frame: &Frame, timeout: Duration) -> Result<()> {
     write_frame(&mut DeadlineChannel::new(stream, timeout), frame)
 }
 
 /// Spawn a sandboxed engine child process connected via a private `socketpair`
 /// mapped to `ENGINE_PROTOCOL_FD` (fd 3).
-pub(crate) fn launch_worker(
+pub fn launch_worker(
     argv: &[String],
     config_dir: &str,
     data_dir: &str,
     state_dir: &str,
     sandbox_policy: &SandboxPolicy,
-) -> Result<(Child, UnixStream)> {
+    env: &[(&str, &std::path::Path)],
+) -> Result<(Child, File)> {
+    let executable = argv
+        .first()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| EngineError::Transport("empty engine command".into()))?;
     let (host_stream, engine_stream) = UnixStream::pair()
         .map_err(|e| EngineError::Transport(format!("engine-protocol socketpair failed: {e}")))?;
     host_stream
@@ -133,13 +155,13 @@ pub(crate) fn launch_worker(
         .map_err(|e| EngineError::Transport(format!("engine-protocol nonblocking setup: {e}")))?;
 
     let sandbox =
-        PreparedSandbox::prepare(&argv[0], config_dir, data_dir, state_dir, sandbox_policy);
+        PreparedSandbox::prepare(executable, config_dir, data_dir, state_dir, sandbox_policy);
     let ruleset_fd = sandbox.ruleset_raw_fd();
     let max_memory_bytes = sandbox.max_memory_bytes();
 
-    let mut command = ProcessCommand::new(&argv[0]);
+    let mut command = ProcessCommand::new(executable);
     let engine_fd = engine_stream.as_raw_fd();
-    command.args(&argv[1..]);
+    command.args(&argv[1..]).envs(env.iter().copied());
     command
         .env(
             "TYPIO_ENGINE_PROTOCOL",
@@ -154,7 +176,12 @@ pub(crate) fn launch_worker(
             // Apply the sandbox before dup2 so ENGINE_PROTOCOL_FD (fd 3) cannot
             // clobber ruleset_fd if the kernel assigned fd 3 to the ruleset.
             apply_in_child(ruleset_fd, max_memory_bytes)?;
-            if libc::dup2(engine_fd, ENGINE_PROTOCOL_FD) < 0 {
+            // dup2(fd, fd) would leave SOCK_CLOEXEC set.
+            if engine_fd == ENGINE_PROTOCOL_FD {
+                if libc::fcntl(engine_fd, libc::F_SETFD, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+            } else if libc::dup2(engine_fd, ENGINE_PROTOCOL_FD) < 0 {
                 return Err(io::Error::last_os_error());
             }
             if engine_fd != ENGINE_PROTOCOL_FD {
@@ -183,5 +210,35 @@ pub(crate) fn launch_worker(
     };
     drop(sandbox);
     drop(engine_stream);
-    Ok((child, host_stream))
+    // Both endpoints use descriptor I/O for the private byte stream.
+    // No socket address or ancillary data is part of the wire contract.
+    Ok((child, File::from(OwnedFd::from(host_stream))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_follows_typed_events() {
+        let (reader, writer) = UnixStream::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let mut reader = File::from(OwnedFd::from(reader));
+        let mut writer = File::from(OwnedFd::from(writer));
+        let event = EngineEvent::Status("working".into());
+        write_frame(
+            &mut writer,
+            &Frame::new(MessageType::Event, 0, event.encode()),
+        )
+        .unwrap();
+        write_frame(&mut writer, &Frame::new(MessageType::Response, 42, vec![])).unwrap();
+        assert_eq!(
+            read_response(&mut reader, Duration::from_secs(1))
+                .unwrap()
+                .request_id,
+            42
+        );
+        write_frame(&mut writer, &Frame::new(MessageType::Event, 0, vec![255])).unwrap();
+        assert!(read_response(&mut reader, Duration::from_secs(1)).is_err());
+    }
 }

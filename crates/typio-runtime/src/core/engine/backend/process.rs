@@ -21,13 +21,15 @@ use super::convert::{
     wire_engine_kind,
 };
 use super::engine_protocol::{
-    EngineEvent, EngineHello, Frame, HostHello, KeyEvent as WireKeyEvent, KeyState as WireKeyState,
-    MessageType, Reply, ReplyRecord, Request,
+    EngineHello, Frame, HostHello, KeyEvent as WireKeyEvent, KeyState as WireKeyState, MessageType,
+    Reply, ReplyRecord, Request,
 };
-use super::transport::{launch_worker, read_frame_with_timeout, write_frame_with_timeout};
+use super::transport::{
+    launch_worker, read_frame_with_timeout, read_response, write_frame_with_timeout,
+};
 use crate::config_schema::replace_process_engine_schema;
 use std::collections::HashMap;
-use std::os::unix::net::UnixStream;
+use std::fs::File;
 use std::process::Child;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, TryLockError, Weak};
@@ -50,14 +52,15 @@ const ENGINE_PREDECESSOR_TIMEOUT: Duration = Duration::from_secs(5);
 /// Respawn backoff cap exponent (`2^6 = 64s`).
 const RECOVERY_BACKOFF_MAX_EXP: u32 = 6;
 
-fn request_timeout_for(request: &Request) -> Duration {
-    match request.operation() {
-        "init" => ENGINE_INIT_TIMEOUT,
-        "reload-config" => ENGINE_RELOAD_TIMEOUT,
-        "invoke-command" => ENGINE_COMMAND_TIMEOUT,
-        "process-key" => ENGINE_KEY_TIMEOUT,
-        "availability" | "cancel" => ENGINE_REQUEST_TIMEOUT,
-        "process-audio" => ENGINE_VOICE_TIMEOUT,
+/// Deadline shared by the daemon and the worker conformance checker.
+pub fn request_timeout_for(request: &Request) -> Duration {
+    match request {
+        Request::Initialize => ENGINE_INIT_TIMEOUT,
+        Request::ReloadConfig => ENGINE_RELOAD_TIMEOUT,
+        Request::InvokeCommand(_) => ENGINE_COMMAND_TIMEOUT,
+        Request::ProcessKey(_) => ENGINE_KEY_TIMEOUT,
+        Request::Availability | Request::Cancel(_) => ENGINE_REQUEST_TIMEOUT,
+        Request::ProcessAudio(_) => ENGINE_VOICE_TIMEOUT,
         _ => ENGINE_DEFAULT_TIMEOUT,
     }
 }
@@ -396,7 +399,7 @@ struct ModeObservation {
 
 struct EngineProcess {
     child: Child,
-    stream: UnixStream,
+    stream: File,
     next_request_id: u64,
 }
 
@@ -498,12 +501,12 @@ fn stop_child(mut child: Child) {
     let _ = child.wait();
 }
 
-fn read_and_register_engine_hello(info: &EngineInfo, stream: &mut UnixStream) -> Result<()> {
+fn read_and_register_engine_hello(info: &EngineInfo, stream: &mut File) -> Result<()> {
     let hello = read_frame_with_timeout(stream, ENGINE_HANDSHAKE_TIMEOUT)?;
-    if hello.message_type != MessageType::EngineHello {
+    if hello.message_type != MessageType::EngineHello || hello.request_id != 0 {
         return Err(EngineError::Transport(format!(
-            "engine-protocol expected hello, got {:?}",
-            hello.message_type
+            "engine-protocol expected hello with id 0, got {:?} id {}",
+            hello.message_type, hello.request_id
         )));
     }
     let hello = EngineHello::decode(&hello.payload).map_err(protocol_error)?;
@@ -534,6 +537,7 @@ impl ProcessEngine {
             &runtime_dirs.data,
             &runtime_dirs.state,
             sandbox,
+            &[],
         )?;
         let result = read_and_register_engine_hello(info, &mut stream);
         stop_child(child);
@@ -554,6 +558,7 @@ impl ProcessEngine {
             &runtime_dirs.data,
             &runtime_dirs.state,
             sandbox,
+            &[],
         )?;
 
         let handshake = (|| -> Result<()> {
@@ -676,23 +681,12 @@ impl ProcessEngine {
             return Err(e.clone());
         }
 
-        let deadline = Instant::now() + timeout;
-        let frame = loop {
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            let frame = match read_frame_with_timeout(&mut process.stream, remaining) {
-                Ok(f) => f,
-                Err(e) => {
-                    self.poison(&mut process, operation, &e);
-                    return Err(e);
-                }
-            };
-            if frame.message_type == MessageType::Event {
-                if let Ok(event) = EngineEvent::decode(&frame.payload) {
-                    log::debug!("Engine '{}' event: {event:?}", self.info.name);
-                }
-                continue;
+        let frame = match read_response(&mut process.stream, timeout) {
+            Ok(frame) => frame,
+            Err(e) => {
+                self.poison(&mut process, operation, &e);
+                return Err(e);
             }
-            break frame;
         };
 
         if frame.request_id != request_id {

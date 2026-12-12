@@ -58,7 +58,7 @@ Clients](control-and-clients.md)).
 - **`[INV-ENG-07]`** Standard input is not a protocol channel. Standard output and
   standard error carry logs only, so engine diagnostics can never corrupt
   protocol traffic.
-- **`[INV-ENG-08]`** Every frame is bounded (8 MiB payload) and carries a major
+- **`[INV-ENG-08]`** Every frame is bounded (32 MiB payload) and carries a major
   and minor version. A major-version mismatch is a transport error. After
   malformed input, a request-id mismatch, or a broken channel the stream is
   discarded; neither peer attempts byte-stream resynchronisation or reuses a
@@ -139,10 +139,8 @@ The compile-time system directory is a *build-time* knob
 | `protocol` | Yes | `typio-engine-protocol` |
 | `command` | Yes | Worker executable; a value containing `/` resolves relative to the manifest file |
 | `args` | No | Argument array; values containing `/` resolve relative to the manifest file |
-| `arg` | No | Single-argument form, placed before `args` |
 | `display_name`, `description`, `author`, `icon` | No | Display metadata; `icon` is a freedesktop icon name |
-| `language` | No | Legacy single BCP 47 tag |
-| `languages` | No | Ordered BCP 47 array, primary first; wins over `language`; defaults to `und` |
+| `languages` | No | Ordered BCP 47 array, primary first; defaults to `und` |
 | `required` | No | Capabilities the host must provide |
 | `optional` | No | Capabilities the host may provide |
 
@@ -165,7 +163,7 @@ The host advertises the keyboard capability set (`preedit`, `candidates`,
 
 - The host creates a `UnixStream::pair()`, keeps the host end non-blocking, and
   duplicates the engine end onto **fd 3** in the child's `pre_exec` hook.
-- The child environment receives `TYPIO_ENGINE_PROTOCOL=1.0` and
+- The child environment receives `TYPIO_ENGINE_PROTOCOL=2.0` and
   `TYPIO_ENGINE_FD=3`.
 - Standard input is redirected to `/dev/null`; standard output and standard
   error are inherited so the worker contributes diagnostics to the daemon's log
@@ -180,10 +178,10 @@ Frames come from `typio-engine-protocol`:
 | Item | Value |
 |---|---|
 | Magic | `TYEP` (network byte order), constants in `crates/typio-engine-protocol/src/frame.rs` |
-| Version | major `1`, minor `0` |
+| Version | major `2`, minor `0` |
 | Header fields | magic, major, minor, message type, flags, request id, payload length |
 | Message types | `EngineHello`, `HostHello`, `Request`, `Response`, `Event`, `Error` |
-| Maximum payload | 8 MiB |
+| Maximum payload | 32 MiB |
 | Protocol fd | `3` |
 
 Payload encoding, message types, and the request catalog are specified in the
@@ -204,7 +202,7 @@ threshold (`IDLE_REAP_AFTER` in `crates/typio-daemon/src/app/event_loop.rs`).
 ### 3.5 Handshake and request budgets
 
 1. The worker sends `EngineHello` (request id 0) immediately: protocol, engine
-   name, type, and zero or more `SCHEMA` records. It must not perform heavy
+   name, type, and a list of schema fields. It must not perform heavy
    initialization yet.
 2. A **discovery probe** starts the executable, validates the hello, registers
    the complete schema atomically, and closes the worker without sending
@@ -225,7 +223,7 @@ Deadlines are derived from the request in `request_timeout_for`
 | `reload-config`, `invoke-command` | 5 seconds |
 | `process-audio` | 120 seconds |
 | `process-key` | 50 milliseconds |
-| `availability` | 100 milliseconds |
+| `availability`, `cancel` | 100 milliseconds |
 | All other requests | 500 milliseconds |
 
 ### 3.6 Runtime-mutable engine capabilities
@@ -251,12 +249,12 @@ Language declarations are layered ([ADR-0034](../adr/0034-dynamic-engine-capabil
 | Manifest | `<prefix>/<datadir>/typio/engines/` |
 | Engine icons | `<prefix>/<datadir>/icons/hicolor/...` |
 
-Workers are private helpers, not user commands, so they do not live in
-`bindir` and are never found through `PATH`. Installed manifests carry an
-absolute `command`; development manifests generated in build trees may use
-`./typio-engine-*` so `--engine-dir build` works without installation. A
-scanned engine directory that contains an `icons/` subdirectory has that
-directory published to the tray as `IconThemePath`.
+Workers are private helpers. Bare commands resolve against the compiled
+engine libexec directory before a PATH lookup. Explicit development roots
+also search the manifest's `target/release`, `target/debug`, and own directory
+first. The checker accepts `TYPIO_ENGINE_LIBEXEC_DIR` to test a staged package.
+A scanned engine directory with an `icons/` subdirectory supplies the tray's
+`IconThemePath`.
 
 ### 3.8 Conformance gate
 
@@ -279,7 +277,10 @@ against `crates/typio-engine-protocol/examples/typio-engine-hello.toml` for
 protocol work.
 
 A probe must assert **substance, not presence** ([ADR-0055](../adr/0055-conformance-probes-assert-substance.md)).
-The voice probe therefore sends 1.5 s of generated non-silent audio, and:
+The checker uses the production launcher, sandbox, and request deadlines.
+The voice probe sends 1.5 seconds of generated audio by default. Pass
+`--model-dir` to stage regular files under the isolated engine data directory
+and `--audio-f32` to exercise the recognizer with recorded speech.
 
 | Engine declaration | Required outcome |
 |---|---|

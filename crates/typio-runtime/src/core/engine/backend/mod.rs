@@ -8,6 +8,6 @@ mod convert;
 pub mod engine_protocol;
 pub mod process;
 pub mod sandbox;
-mod transport;
+pub mod transport;
 
 pub use process::ProcessBackend;

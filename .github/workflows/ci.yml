@@ -12,7 +12,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  OPTICS_PINNED_REF: a5c523da231a22a71c431514585df1b8eb08bf74
+  OPTICS_PINNED_REF: 96de8231caafdabf98c2354a0243f7db5e79fb1b
 
 jobs:
   cargo-check-format-lint:
@@ -37,7 +37,7 @@ jobs:
         run: cargo fmt -- --check
 
       - name: Cargo clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
   cargo-test:
     name: Cargo build & test
@@ -52,8 +52,8 @@ jobs:
 
       - name: Cargo test
         run: |
-          cargo build --workspace
-          cargo test --workspace
+          cargo build --locked --workspace
+          cargo test --locked --workspace
 
       - name: Verify binaries link Optics statically
         run: |
@@ -112,7 +112,7 @@ jobs:
           # Resolve the exact test executables Cargo built instead of guessing
           # from target/debug/deps modification times.
           test_bin() {
-            cargo test -p "$1" --lib --no-run --message-format=json \
+            cargo test --locked -p "$1" --lib --no-run --message-format=json \
               | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable'
           }
           bins=("$(test_bin typio-daemon)" "$(test_bin typio-host-platform)")

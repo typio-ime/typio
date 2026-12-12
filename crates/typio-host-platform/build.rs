@@ -14,19 +14,17 @@ use std::path::{Path, PathBuf};
 include!("../optics-rpaths.rs");
 
 fn main() {
-    let build_dirs = optics_build_dirs();
-    enforce_optimized_gfx_for_release(&build_dirs);
+    enforce_optimized_gfx_for_release();
 
-    // The platform crate depends on the safe `optics-gfx` and `optics-text`
-    // crates, so the `-sys` crates' `links` metadata is not directly visible
-    // here. Emit the build-tree rpaths when Optics is linked dynamically so
-    // test harnesses load the libraries bindgen saw rather than a stale system
-    // install.
-    emit_optics_rpaths();
+    // Relay the rpath metadata republished by `optics-text` and `optics-gfx`
+    // when Optics is linked dynamically so test harnesses load the libraries
+    // bindgen saw rather than a stale system install.
+    relay_optics_rpaths(&["DEP_OPTICS_TEXT_RS_RPATHS", "DEP_OPTICS_GFX_RS_RPATHS"]);
 
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../optics-rpaths.rs");
-    rerun_on_optics_paths();
+    println!("cargo:rerun-if-env-changed=OPTICS_BUILD_DIR");
+    println!("cargo:rerun-if-env-changed=OPTICS_GFX_BUILD_DIR");
 }
 
 /// Reject a Cargo release binary backed by an unoptimized Meson Optics `gfx` build.
@@ -37,13 +35,20 @@ fn main() {
 /// tree carries Meson introspection data, treat it as the authoritative
 /// optimization setting. Installed libraries have no Meson metadata nearby and
 /// remain the packager's responsibility.
-fn enforce_optimized_gfx_for_release(build_dirs: &[PathBuf]) {
+fn enforce_optimized_gfx_for_release() {
     if env::var("PROFILE").as_deref() != Ok("release") {
         return;
     }
 
+    let build_dirs: Vec<PathBuf> = ["OPTICS_GFX_BUILD_DIR", "OPTICS_BUILD_DIR"]
+        .into_iter()
+        .filter_map(env::var_os)
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .collect();
+
     let mut checked = HashSet::new();
-    for dir in build_dirs {
+    for dir in &build_dirs {
         let Some(options_path) = find_meson_build_options(dir) else {
             continue;
         };

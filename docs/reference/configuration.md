@@ -175,16 +175,6 @@ and runtime toast behaviour.
 | `voice` | bool | `true` | Allow voice-specific notifications (recording started / stopped / error). |
 | `cooldown_ms` | int | *(backend default)* | Minimum milliseconds between two notifications. |
 
-### `[engines.basic]` — basic engine routing
-
-**Consumed by typio** (input router).  These keys change how the
-Wayland frontend routes printable keys when the basic engine is active.
-
-| Key | Type | Default | Description |
-|-----|------|---------|-------------|
-| `printable_key_mode` | string | `"forward"` | `"forward"` sends printable keys through virtual-keyboard forwarding; `"commit"` lets the basic engine commit them directly. |
-| `compose` | bool | `false` | Enable compose sequences (`' + a → á`, `` ` + e → è ``, etc.).  When enabled, printable keys are always routed to the engine so dead-key composition works. |
-
 ### `[engines.rime]`, `[engines.mozc]`, etc. — engine-owned sections
 
 Each engine package registers its own `engines.<name>.*` schema.  The host does
@@ -196,15 +186,13 @@ roots, including command-line overrides. A worker reads only its own
 `engines.<name>.*` values from `<config_dir>/core.toml` and stores persistent
 data under `<data_dir>/<engine_name>/` (for example
 `~/.local/share/typio/rime/`). Users therefore do not need to configure a
-`user_data_dir` manually. Only system-level paths such as Rime's
-`shared_data_dir` remain engine config keys.
+`user_data_dir` manually.
 
 Common keys you may see in examples:
 
 ```toml
 [engines.rime]
-shared_data_dir = "/usr/share/rime-data"
-full_check      = false
+schema = "luna_pinyin"
 
 [engines.mozc]
 server_path = "/usr/lib/mozc/mozc_server"
@@ -224,7 +212,7 @@ and voice engines follow the same activation priority:
 
 | Key | Type | Description |
 |-----|------|-------------|
-| `keyboard.engine` | string | Override keyboard engine to activate on startup (e.g. `"rime"`, `"basic"`). When omitted, the last-used engine is resumed. |
+| `keyboard.engine` | string | Override keyboard engine to activate on startup (e.g. `"rime"`, `"compose"`). When omitted, the last-used engine is resumed. |
 | `voice.engine` | string | Override voice engine to activate on startup (e.g. `"whisper"`, `"sherpa-onnx"`). When omitted or the named engine is not installed, the first available voice engine is auto-selected. |
 
 ### Disabling engines

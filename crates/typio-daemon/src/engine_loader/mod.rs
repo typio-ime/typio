@@ -68,7 +68,7 @@ fn resolve_manifest_argv_with_dirs(
     {
         owned_dirs.push(parent.join("target/release"));
         owned_dirs.push(parent.join("target/debug"));
-        owned_dirs.push(parent.to_path_buf());
+        owned_dirs.push(parent.join("."));
     }
     if !system_libexec_dir.as_os_str().is_empty() {
         owned_dirs.push(system_libexec_dir.to_path_buf());

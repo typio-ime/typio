@@ -47,6 +47,22 @@ pub fn vet_manifest(
     manifest_path: &Path,
     package_root: Option<&Path>,
 ) -> Result<VetReport, ManifestError> {
+    vet_with_fixtures(manifest_path, package_root, VoiceFixtures::default())
+}
+
+/// Explicit inputs for an isolated voice worker. User profiles are never inherited.
+#[derive(Default, Clone, Copy)]
+pub struct VoiceFixtures<'a> {
+    pub model_dir: Option<&'a Path>,
+    pub audio: Option<&'a [u8]>,
+}
+
+/// Run the same checks with an optional model and recorded speech.
+pub fn vet_with_fixtures(
+    manifest_path: &Path,
+    package_root: Option<&Path>,
+    fixtures: VoiceFixtures<'_>,
+) -> Result<VetReport, ManifestError> {
     let manifest = EngineManifest::read_from(manifest_path)?;
     let mut results = Vec::new();
 
@@ -93,15 +109,16 @@ pub fn vet_manifest(
         && let Some(kind) = expected_kind
     {
         let mut owned_search_dirs = Vec::new();
-        if let Some(parent) = manifest_path.parent() {
-            owned_search_dirs.push(parent.join("target/release"));
-            owned_search_dirs.push(parent.join("target/debug"));
-            owned_search_dirs.push(parent.to_path_buf());
-        }
         if let Some(env_libexec) = std::env::var_os("TYPIO_ENGINE_LIBEXEC_DIR")
             && !env_libexec.is_empty()
         {
             owned_search_dirs.push(PathBuf::from(env_libexec));
+        }
+        if let Some(parent) = manifest_path.parent() {
+            owned_search_dirs.push(parent.join("target/release"));
+            owned_search_dirs.push(parent.join("target/debug"));
+            // A standalone relative filename would otherwise be searched on PATH.
+            owned_search_dirs.push(parent.join("."));
         }
         if let Some(compiled_libexec) = option_env!("TYPIO_ENGINE_LIBEXEC_DIR")
             && !compiled_libexec.is_empty()
@@ -113,7 +130,7 @@ pub fn vet_manifest(
         owned_search_dirs.push(PathBuf::from("/usr/local/libexec/typio/engines"));
         let search_dirs: Vec<&Path> = owned_search_dirs.iter().map(PathBuf::as_path).collect();
         match manifest.argv_with_search_dirs(manifest_path, &search_dirs) {
-            Ok(argv) => vet_process(&manifest, kind, &argv, &mut results),
+            Ok(argv) => vet_process(&manifest, kind, &argv, fixtures, &mut results),
             Err(error) => results.push(CheckResult::fail(
                 PROTOCOL,
                 "process_spawn",
@@ -141,9 +158,10 @@ fn vet_process(
     manifest: &EngineManifest,
     expected_kind: EngineKind,
     argv: &[String],
+    fixtures: VoiceFixtures<'_>,
     results: &mut Vec<CheckResult>,
 ) {
-    let (mut session, hello) = match EngineSession::spawn(argv, &manifest.sandbox) {
+    let (mut session, hello) = match EngineSession::spawn(argv, manifest, fixtures.model_dir) {
         Ok(value) => {
             results.push(CheckResult::pass(PROTOCOL, "process_spawn"));
             results.push(CheckResult::pass(PROTOCOL, "engine_hello"));
@@ -241,7 +259,7 @@ fn vet_process(
 
     match expected_kind {
         EngineKind::Keyboard => vet_keyboard(&mut session, results),
-        EngineKind::Voice => vet_voice(&mut session, manifest, results),
+        EngineKind::Voice => vet_voice(&mut session, manifest, fixtures.audio, results),
     }
 
     match session.stop() {
@@ -346,6 +364,7 @@ fn probe_audio() -> Vec<u8> {
 fn vet_voice(
     session: &mut EngineSession,
     manifest: &EngineManifest,
+    audio: Option<&[u8]>,
     results: &mut Vec<CheckResult>,
 ) {
     let declares_voice = manifest
@@ -354,7 +373,9 @@ fn vet_voice(
         .chain(manifest.optional.iter())
         .any(|capability| capability == "voice_input");
 
-    let reply = match session.request(&Request::ProcessAudio(probe_audio())) {
+    let reply = match session.request(&Request::ProcessAudio(
+        audio.map_or_else(probe_audio, <[u8]>::to_vec),
+    )) {
         Ok(reply) => reply,
         Err(error) => {
             results.push(CheckResult::fail(BEHAVIOR, "process_audio", error));

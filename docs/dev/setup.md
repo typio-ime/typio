@@ -244,33 +244,25 @@ nothing to transcribe with. Build an engine and pass its manifest directory to
 exercise input conversion or voice input.
 
 The engine repositories live under the sibling `engines/` umbrella.
-Protocol compatibility is per engine revision, not implied by directory
-presence:
+All five workers use Engine Protocol v2.
 
-| Engine | Modality | Current compatibility |
+| Engine | Modality | Runtime requirements |
 |---|---|---|
-| `typio-engine-compose` | Keyboard | Protocol-native; supported |
-| `typio-engine-rime` | Keyboard | ABI-based revision requires migration |
-| `typio-engine-mozc` | Keyboard | ABI-based revision requires migration |
-| `typio-engine-sherpa` | Voice | ABI-based revision requires migration |
-| `typio-engine-whisper` | Voice | ABI-based revision requires migration |
+| `typio-engine-compose` | Keyboard | Built-in compose table |
+| `typio-engine-rime` | Keyboard | librime and installed schemas |
+| `typio-engine-mozc` | Keyboard | Reachable Mozc server |
+| `typio-engine-sherpa` | Voice | sherpa-onnx C API and SenseVoice model |
+| `typio-engine-whisper` | Voice | whisper.cpp and a GGML model |
 
-Build the protocol-native Cargo engine from the Typio checkout:
+Build and validate a worker from the Typio checkout.
 
 ```bash
-cargo build --release --manifest-path ../engines/typio-engine-compose/Cargo.toml
+cargo build --locked --release --manifest-path ../engines/typio-engine-compose/Cargo.toml
+cargo run --locked -p typio-engine-check -- ../engines/typio-engine-compose/typio-engine-compose.toml
 ```
 
-Engine executables speak Typio Engine Protocol over their inherited fd 3.
-They do not link `typio-runtime` or a Typio shared library. Rust engines should
-depend on `typio-engine-protocol`; non-Rust engines implement the documented
-framing and messages directly or use an engine-local source adapter.
-
-The current C/C++ sibling revisions still link the retired ABI and therefore
-cannot be loaded by this runtime. Their migration belongs in their respective
-repositories: remove the shared-library dependency, compile a direct worker
-executable, and validate its manifest with `typio-engine-check`. Typio deliberately
-does not ship an ABI compatibility layer.
+Worker executables exchange binary frames over fd 3. For speech recognition,
+[stage a model and a speech sample](../how-to/write-an-engine.md#test-a-voice-engine-with-recorded-speech).
 
 Then point the daemon at the directory that contains the manifest:
 
@@ -307,19 +299,19 @@ example configs:
 cargo build --release -p typio-daemon --bin typio
 cargo build --release -p typio-control --bin typioctl
 cargo build --release -p typio-settings
-cargo xtask install --prefix /usr/local
+cargo run --locked -p xtask -- install --prefix /usr/local
 ```
 
 Preview the install plan without writing files:
 
 ```bash
-cargo xtask install --prefix /usr/local --dry-run
+cargo run --locked -p xtask -- install --prefix /usr/local --dry-run
 ```
 
 Remove installed files:
 
 ```bash
-cargo xtask uninstall --prefix /usr/local
+cargo run --locked -p xtask -- uninstall --prefix /usr/local
 ```
 
 ## Icons in Development

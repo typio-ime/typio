@@ -1,28 +1,24 @@
-use std::io::{self, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::UnixStream;
-use std::os::unix::process::CommandExt;
-use std::path::PathBuf;
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::fs::File;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
-use typio_engine_manifest::SandboxPolicy;
+use typio_engine_manifest::EngineManifest;
 use typio_engine_protocol::{
-    ENGINE_PROTOCOL_FD, EngineHello, EngineKind, Frame, HostHello, MessageType, PROTOCOL_MAJOR,
-    PROTOCOL_MINOR, Reply, Request, read_frame, write_frame,
+    EngineHello, EngineKind, Frame, HostHello, MessageType, Reply, Request,
 };
-use typio_runtime::core::engine::backend::sandbox::{PreparedSandbox, apply_in_child};
+use typio_runtime::core::engine::backend::process::request_timeout_for;
+use typio_runtime::core::engine::backend::transport::{
+    launch_worker, read_frame_with_timeout, read_response, write_frame_with_timeout,
+};
 
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
-const INIT_TIMEOUT: Duration = Duration::from_secs(60);
-const VOICE_TIMEOUT: Duration = Duration::from_secs(120);
-const HOT_PATH_TIMEOUT: Duration = Duration::from_millis(500);
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 const SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub(crate) struct EngineSession {
     child: Option<Child>,
-    stream: UnixStream,
+    stream: File,
     next_request_id: u64,
     runtime: VetRuntime,
 }
@@ -58,6 +54,22 @@ impl VetRuntime {
         })
     }
 
+    fn stage_model(&self, engine: &str, source: &Path) -> std::io::Result<()> {
+        // The manifest is untrusted. Only use a single ordinary path component.
+        if Path::new(engine).file_name() != Some(engine.as_ref()) {
+            return Err(std::io::Error::other("invalid engine name"));
+        }
+        let dest = self.data_dir.join(engine);
+        std::fs::create_dir(&dest)?;
+        for entry in std::fs::read_dir(source)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                std::fs::copy(entry.path(), dest.join(entry.file_name()))?;
+            }
+        }
+        Ok(())
+    }
+
     fn xdg_home(path: &std::path::Path) -> &std::path::Path {
         path.parent().expect("Typio runtime directory has a parent")
     }
@@ -66,64 +78,28 @@ impl VetRuntime {
 impl EngineSession {
     pub(crate) fn spawn(
         argv: &[String],
-        sandbox_policy: &SandboxPolicy,
+        manifest: &EngineManifest,
+        model_dir: Option<&Path>,
     ) -> Result<(Self, EngineHello), String> {
-        let executable = argv
-            .first()
-            .filter(|value| !value.is_empty())
-            .ok_or("empty engine command")?;
-        let (host_stream, engine_stream) = UnixStream::pair()
-            .map_err(|error| format!("engine-protocol socketpair failed: {error}"))?;
-        host_stream
-            .set_nonblocking(true)
-            .map_err(|error| format!("set engine channel nonblocking: {error}"))?;
         let runtime = VetRuntime::create()?;
-
-        let sandbox = PreparedSandbox::prepare(
-            executable,
+        if let Some(source) = model_dir {
+            runtime
+                .stage_model(&manifest.name, source)
+                .map_err(|e| format!("stage model from {}: {e}", source.display()))?;
+        }
+        let (child, host_stream) = launch_worker(
+            argv,
             &runtime.config_dir.to_string_lossy(),
             &runtime.data_dir.to_string_lossy(),
             &runtime.state_dir.to_string_lossy(),
-            sandbox_policy,
-        );
-        let ruleset_fd = sandbox.ruleset_raw_fd();
-        let max_memory_bytes = sandbox.max_memory_bytes();
-
-        let engine_fd = engine_stream.as_raw_fd();
-        let mut command = Command::new(executable);
-        command
-            .args(&argv[1..])
-            .env(
-                "TYPIO_ENGINE_PROTOCOL",
-                format!("{PROTOCOL_MAJOR}.{PROTOCOL_MINOR}"),
-            )
-            .env("TYPIO_ENGINE_FD", ENGINE_PROTOCOL_FD.to_string())
-            .env("XDG_CONFIG_HOME", VetRuntime::xdg_home(&runtime.config_dir))
-            .env("XDG_DATA_HOME", VetRuntime::xdg_home(&runtime.data_dir))
-            .env("XDG_STATE_HOME", VetRuntime::xdg_home(&runtime.state_dir))
-            .stdin(Stdio::null())
-            .stdout(Stdio::inherit())
-            .stderr(Stdio::inherit());
-        unsafe {
-            command.pre_exec(move || {
-                // Apply the sandbox before dup2 so ENGINE_PROTOCOL_FD (fd 3) cannot
-                // clobber ruleset_fd if the kernel assigned fd 3 to the ruleset.
-                apply_in_child(ruleset_fd, max_memory_bytes)?;
-                if libc::dup2(engine_fd, ENGINE_PROTOCOL_FD) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                if engine_fd != ENGINE_PROTOCOL_FD {
-                    libc::close(engine_fd);
-                }
-                Ok(())
-            });
-        }
-
-        let child = command
-            .spawn()
-            .map_err(|error| format!("spawn {executable}: {error}"))?;
-        drop(sandbox);
-        drop(engine_stream);
+            &manifest.sandbox,
+            &[
+                ("XDG_CONFIG_HOME", VetRuntime::xdg_home(&runtime.config_dir)),
+                ("XDG_DATA_HOME", VetRuntime::xdg_home(&runtime.data_dir)),
+                ("XDG_STATE_HOME", VetRuntime::xdg_home(&runtime.state_dir)),
+            ],
+        )
+        .map_err(|e| e.to_string())?;
 
         let mut session = Self {
             child: Some(child),
@@ -163,14 +139,14 @@ impl EngineSession {
     }
 
     pub(crate) fn request(&mut self, request: &Request) -> Result<Reply, String> {
-        let timeout = request_timeout(request);
+        let timeout = request_timeout_for(request);
         let request_id = self.next_request_id;
         self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
         self.write_frame(
             &Frame::new(MessageType::Request, request_id, request.encode()),
             timeout,
         )?;
-        let frame = self.read_frame(timeout)?;
+        let frame = read_response(&mut self.stream, timeout).map_err(|e| e.to_string())?;
         if frame.request_id != request_id {
             return Err(format!(
                 "response id mismatch: expected {request_id}, got {}",
@@ -224,13 +200,13 @@ impl EngineSession {
     }
 
     fn read_frame(&mut self, timeout: Duration) -> Result<Frame, String> {
-        let mut channel = DeadlineChannel::new(&mut self.stream, timeout);
-        read_frame(&mut channel).map_err(|error| format!("read engine frame: {error}"))
+        read_frame_with_timeout(&mut self.stream, timeout)
+            .map_err(|error| format!("read engine frame: {error}"))
     }
 
     fn write_frame(&mut self, frame: &Frame, timeout: Duration) -> Result<(), String> {
-        let mut channel = DeadlineChannel::new(&mut self.stream, timeout);
-        write_frame(&mut channel, frame).map_err(|error| format!("write engine frame: {error}"))
+        write_frame_with_timeout(&mut self.stream, frame, timeout)
+            .map_err(|error| format!("write engine frame: {error}"))
     }
 
     fn terminate(&mut self) {
@@ -247,96 +223,25 @@ impl Drop for EngineSession {
     }
 }
 
-fn request_timeout(request: &Request) -> Duration {
-    match request {
-        Request::Initialize => INIT_TIMEOUT,
-        Request::ProcessAudio(_) => VOICE_TIMEOUT,
-        Request::ProcessKey(_) | Request::Availability => HOT_PATH_TIMEOUT,
-        Request::ReloadConfig | Request::InvokeCommand(_) => CONTROL_TIMEOUT,
-        _ => HOT_PATH_TIMEOUT,
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-struct DeadlineChannel<'a> {
-    stream: &'a mut UnixStream,
-    deadline: Instant,
-}
-
-impl<'a> DeadlineChannel<'a> {
-    fn new(stream: &'a mut UnixStream, timeout: Duration) -> Self {
-        Self {
-            stream,
-            deadline: Instant::now() + timeout,
+    #[test]
+    fn stages_regular_files_without_exposing_the_source() {
+        let runtime = VetRuntime::create().unwrap();
+        let source = tempfile::tempdir().unwrap();
+        let file = source.path().join("model");
+        std::fs::write(&file, b"fixture").unwrap();
+        std::os::unix::fs::symlink(&file, source.path().join("link")).unwrap();
+        for name in ["", "..", "../escape", "/tmp", "a/b"] {
+            assert!(runtime.stage_model(name, source.path()).is_err());
         }
-    }
-
-    fn wait(&self, events: libc::c_short) -> io::Result<()> {
-        loop {
-            let remaining = self.deadline.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "engine protocol deadline expired",
-                ));
-            }
-            let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as i32;
-            let mut descriptor = libc::pollfd {
-                fd: self.stream.as_raw_fd(),
-                events,
-                revents: 0,
-            };
-            let result = unsafe { libc::poll(&mut descriptor, 1, timeout_ms) };
-            if result > 0 {
-                if descriptor.revents & libc::POLLNVAL != 0 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::BrokenPipe,
-                        "engine protocol descriptor became invalid",
-                    ));
-                }
-                return Ok(());
-            }
-            if result == 0 {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "engine protocol deadline expired",
-                ));
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(error);
-            }
-        }
-    }
-}
-
-impl Read for DeadlineChannel<'_> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        loop {
-            match self.stream.read(buffer) {
-                Ok(read) => return Ok(read),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.wait(libc::POLLIN)?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-}
-
-impl Write for DeadlineChannel<'_> {
-    fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        loop {
-            match self.stream.write(buffer) {
-                Ok(written) => return Ok(written),
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                    self.wait(libc::POLLOUT)?;
-                }
-                Err(error) => return Err(error),
-            }
-        }
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        self.stream.flush()
+        runtime.stage_model("voice", source.path()).unwrap();
+        let dest = runtime.data_dir.join("voice");
+        assert!(!dest.join("link").exists());
+        assert_eq!(std::fs::read(dest.join("model")).unwrap(), b"fixture");
+        std::fs::write(dest.join("model"), b"changed").unwrap();
+        assert_eq!(std::fs::read(file).unwrap(), b"fixture");
     }
 }

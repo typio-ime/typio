@@ -23,19 +23,23 @@ libraries as SPIR-V.
 **Expected outcome:** `target/release/typio`, `target/release/typioctl`, and
 `target/release/typio-settings` exist.
 
+Set `TYPIO_INSTALL_PREFIX=/usr` before building for a `/usr` package. The
+daemon embeds the discovery and worker directories at compile time. Use
+`TYPIO_INSTALL_LIBEXECDIR` for distributions with a different libexec layout.
+
 ## Stage Package Files
 
-Use `cargo xtask install` with `--destdir` to stage files for a package
+Use `cargo run --locked -p xtask -- install` with `--destdir` to stage files for a package
 manager without touching the live system:
 
 ```bash
-cargo xtask install --prefix /usr --destdir /tmp/typio-staging
+cargo run --locked -p xtask -- install --prefix /usr --destdir /tmp/typio-staging
 ```
 
 Preview the file list:
 
 ```bash
-cargo xtask install --prefix /usr --destdir /tmp/typio-staging --dry-run
+cargo run --locked -p xtask -- install --prefix /usr --destdir /tmp/typio-staging --dry-run
 ```
 
 `--prefix` is the runtime install prefix recorded in paths such as the
@@ -149,6 +153,6 @@ logs. For the decision background, see
 
 - [ ] `liboptics_gfx` is packaged or declared as a dependency.
 - [ ] At least one engine package is packaged or declared as a dependency.
-- [ ] `cargo xtask install --destdir` produces a clean file list.
+- [ ] `cargo run --locked -p xtask -- install --destdir` produces a clean file list.
 - [ ] The systemd user unit path matches the distribution's `<libdir>`.
 - [ ] Icon cache update is triggered after installation if required by the distribution policy.

@@ -43,26 +43,11 @@
 # Override the keyboard engine to activate on startup. When omitted,
 # the last-used engine is resumed from state; if no state exists the
 # first available keyboard engine is auto-selected.
-# keyboard.engine = "rime"
+# engine = "rime"
 
 # Installed engines that should NOT be loaded.  Comma-separated names.
 # Disabled engines are skipped entirely (no worker process or model memory).
-# keyboard.disabled = "mozc"
-# voice.disabled = "whisper"
-
-# ── Engine routing (consumed by typio-linux) ───────────────────────
-# These keys change how the Wayland frontend routes keys when the basic
-# engine is active. They are not owned by the engine worker itself.
-
-[engines.basic]
-# "forward" sends printable keys through virtual keyboard forwarding.
-# "commit" lets the basic engine commit printable text directly.
-# printable_key_mode = "forward"
-
-# Enable compose sequences for accented characters in the basic engine.
-# When enabled: ' + a → á, ` + e → è, ~ + n → ñ, " + u → ü, etc.
-# Default: false
-# compose = true
+# disabled = "mozc"
 
 # ── Engine-owned sections ────────────────────────────────────────────
 # Each engine worker publishes its own `engines.<name>.*` schema during the
@@ -71,8 +56,7 @@
 # defaults.
 
 [engines.rime]
-# shared_data_dir = "/usr/share/rime-data"
-# full_check = false
+# schema = "luna_pinyin"
 
 [engines.mozc]
 # server_path = "/usr/lib/mozc/mozc_server"
@@ -82,14 +66,15 @@
 # It must match the engine manifest's `name`.
 # When omitted or the named engine is not installed, the first available
 # voice engine is auto-selected.
-# voice.engine = "whisper"
+# [voice]
+# disabled = "sherpa-onnx"
+# engine = "whisper"
 
 # Voice engine settings (illustrative):
 #   - whisper:    model is ggml model name (base, small, medium, large)
 #                 place model at ~/.local/share/typio/whisper/ggml-<model>.bin
 #   - sherpa-onnx: model is the directory name under ~/.local/share/typio/sherpa-onnx/
-#                  supports transducer (Zipformer), paraformer, whisper ONNX,
-#                  nemo-ctc, SenseVoice
+#                  containing a SenseVoice model and tokens.txt
 
 # [engines.whisper]
 # language = "zh"
@@ -100,7 +85,7 @@
 # model = "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
 
 # ── Notifications ────────────────────────────────────────────────────
-# Consumed by typio-linux.  Controls startup health notifications and
+# Consumed by typio.  Controls startup health notifications and
 # runtime toast behaviour.
 
 # [notifications]
@@ -111,7 +96,7 @@
 # cooldown_ms = 5000
 
 # ── Keyboard shortcuts ───────────────────────────────────────────────
-# Parsed by typio-core. Values are shortcut strings such as Ctrl+Shift
+# Parsed by typio-runtime. Values are shortcut strings such as Ctrl+Shift
 # or Super+v.
 
 [shortcuts]

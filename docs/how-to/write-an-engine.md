@@ -30,3 +30,17 @@ Rust engines should consume `typio-engine-protocol` directly. C and C++
 engines may implement the wire format or compile an engine-local source adapter
 into the executable. A source adapter must not become an installed shared
 library, pkg-config dependency, or daemon-loadable ABI.
+
+## Test a voice engine with recorded speech
+
+Put the model files directly in a dedicated directory. The checker copies
+regular files into its temporary profile and skips symlinks and subdirectories.
+Convert a speech sample to the same format the daemon sends.
+
+```bash
+ffmpeg -i speech.wav -ar 16000 -ac 1 -f f32le speech.f32
+typio-engine-check ./typio-engine-sherpa.toml --model-dir ./model --audio-f32 speech.f32
+```
+
+A worker declaring `voice_input` must return nonempty text. Check the words
+separately when testing recognition accuracy.

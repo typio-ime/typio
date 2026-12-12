@@ -23,13 +23,13 @@ The workspace members are declared in the root `Cargo.toml`.
 | `crates/typio-engine-manifest` | — | Typed contract for engine manifests (`typio-engine-*.toml`). |
 | `crates/typio-engine-check` | `typio-engine-check` | Black-box conformance and validation tool for manifest-declared engine processes. |
 | `crates/typio-settings` | `typio-settings` | Graphical settings application. |
-| `crates/xtask` | — | Cargo task helper: `cargo xtask install` and `cargo xtask uninstall`. |
+| `crates/xtask` | — | Cargo task helper: `cargo run --locked -p xtask -- install` and `cargo run --locked -p xtask -- uninstall`. |
 
 `crates/optics-rpaths.rs` is not a crate module. It is included by the daemon,
-host-platform, and settings build scripts to resolve configured Optics Meson
-build trees from `OPTICS_BUILD_DIR` (and per-library `*_BUILD_DIR` overrides)
-and emit native Optics rpaths when Optics is linked dynamically (omitting rpaths
-when the workspace's `static` feature links the archives).
+host-platform, and settings build scripts to relay the `DEP_OPTICS_*_RS_RPATHS`
+Cargo `links` metadata published by the `optics-*` wrapper crates into linker
+`-Wl,-rpath` arguments when Optics is linked dynamically (omitting rpaths when
+the workspace's `static` feature links the archives).
 
 ## Crate: `typio-control`
 
@@ -240,7 +240,7 @@ Coordinates for the CPU render and shared-memory present path
 | Component | File | Responsibility |
 |---|---|---|
 | `Panel` | `crates/typio-host-platform/src/panel.rs` | Layout cache, extent policy, CPU canvas lifecycle, `draw_candidates`, `draw_status_banner`, `present_shm`, `hide`, `reset_shm_pool`, `set_scale`, `set_font_config` |
-| `TextRaster` | `crates/typio-host-platform/src/text_raster.rs` | One `optics_text_ctx*` context; `measure` and `draw` into the canvas via the host-coverage glyph path; family-class selection |
+| `TextRaster` | `crates/typio-host-platform/src/text_raster.rs` | One device-less `optics_text::Text` context; `measure` and `draw` into the canvas via the host-coverage glyph path; family-class selection |
 | `ShmBufferPool` / `ShmBuffer` | `crates/typio-host-platform/src/panel_shm.rs` | Fixed-capacity (`DEFAULT_CAP = 3`) pool, non-blocking `acquire`, per-buffer `BufferReleaseState`, `reset` |
 | Popup surface | `crates/typio-host-platform/src/input_method.rs` | Creates and owns the input-popup `wl_surface` |
 
@@ -248,10 +248,10 @@ Coordinates for the CPU render and shared-memory present path
 
 | Concept | Current use |
 |---|---|
-| `optics_gfx_canvas_create` (CPU backend) / `optics_gfx_canvas_begin` / `end` | CPU canvas lifecycle — fills and rounded-rects into a host framebuffer. |
-| `optics_gfx_canvas_cpu_pixels` | Direct pointer into the RGBA8 framebuffer (no bus, no fence). |
-| `optics_gfx_canvas_draw_geometry` | Background and selection-highlight rounded-rect fills (solid brush). |
-| `optics_text_measure` / `optics_text_draw` | Shapes text and composites host-resident R8 glyph coverage into the CPU canvas. |
+| `optics_gfx::Canvas::new_cpu` / `begin_session` / `CanvasSession::end` | Safe CPU canvas lifecycle — fills and rounded-rects into a host framebuffer. |
+| `optics_gfx_canvas_read_pixels` | Direct borrowed pointer into the RGBA8 framebuffer for zero-copy SHM byte-swapping (no bus, no fence). |
+| `CanvasCommands::fill_rrect` | Background and selection-highlight rounded-rect fills (solid premultiplied color). |
+| `optics_text::Text::measure` / `draw` / `record_outlined` | Shapes text and composites host-resident R8 glyph coverage into the CPU canvas. |
 
 Do not reintroduce a Vulkan device, offscreen `optics_gfx_surface`, swapchain, dma-buf
 present, GPU readback, or a GPU glyph atlas into this path: the retired
@@ -475,7 +475,7 @@ Coordinates for the engine protocol's request and reply vocabulary
 | Key description | `KeyEvent` (`KeyState` press/release, hardware code, keysym, base keysym, modifier mask, Unicode scalar, timestamp, repeat marker) |
 | Mode record | `Mode` (id, labels, icon, profile), `ModeSalience`: `Quiet`, `Notable` |
 | Command record | `Command` |
-| Frame | magic `TYEP`, major 1, minor 0, 8 MiB payload cap (`crates/typio-engine-protocol/src/frame.rs`) |
+| Frame | magic `TYEP`, major 2, minor 0, 32 MiB payload cap (`crates/typio-engine-protocol/src/frame.rs`) |
 
 ### Process Model
 

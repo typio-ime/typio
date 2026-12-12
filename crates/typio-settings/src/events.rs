@@ -30,6 +30,7 @@ impl EventWorker {
                     Ok(subscription) => subscription,
                     Err(error) => {
                         let _ = event_tx.send(Event::Disconnected(error.to_string()));
+                        let _ = optics_app::window::post_to_main_thread(|| {});
                         if stop_rx.recv_timeout(Duration::from_secs(1)).is_ok() {
                             break;
                         }
@@ -46,10 +47,12 @@ impl EventWorker {
                             if event_tx.send(Event::Changed).is_err() {
                                 return;
                             }
+                            let _ = optics_app::window::post_to_main_thread(|| {});
                         }
                         Ok(None) => {}
                         Err(error) => {
                             let _ = event_tx.send(Event::Disconnected(error.to_string()));
+                            let _ = optics_app::window::post_to_main_thread(|| {});
                             break;
                         }
                     }

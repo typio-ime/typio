@@ -6,7 +6,7 @@
 |------|-------|
 | Name | Typio Engine Protocol |
 | Manifest value | `typio-engine-protocol` |
-| Version | `1.0` |
+| Version | `2.0` |
 | Magic | `TYEP` |
 | Rust contract | [`typio-engine-protocol`](../../crates/typio-engine-protocol/README.md) |
 | Runtime backend | `typio_runtime::core::engine::backend::ProcessBackend` |
@@ -17,7 +17,7 @@
 |------|-------|
 | Process model | Host starts one engine executable on demand |
 | Protocol fd | `3` |
-| Environment | `TYPIO_ENGINE_PROTOCOL=1.0`, `TYPIO_ENGINE_FD=3` |
+| Environment | `TYPIO_ENGINE_PROTOCOL=2.0`, `TYPIO_ENGINE_FD=3` |
 | Standard input | Closed to engine protocol traffic |
 | Standard output | Logs only |
 | Standard error | Logs only |
@@ -50,92 +50,70 @@
 
 | Item | Value |
 |------|-------|
-| Maximum payload | 8 MiB |
+| Maximum payload | 32 MiB |
 | Major version mismatch | Transport error |
 | Response request id | Must echo request id |
 
-## EngineHello Payload
+## Binary Payloads
 
-```text
-protocol	1.0
-engine	<name>
-type	<keyboard|voice>
-SCHEMA	<key-hex>	<type>	<default>	<label-hex>	<section-hex>	<min>	<max>	<step>	<options>	<runtime-key-hex>
-```
+| Type | Encoding |
+|---|---|
+| Integers | Big-endian, including frame header fields |
+| Boolean | One byte, 0 or 1 |
+| String | `u32` byte length followed by UTF-8 |
+| Optional string | Presence byte, then string when present |
+| List | `u32` element count followed by the elements |
+| Audio | `u32` byte length followed by raw little-endian mono `f32` samples at 16 kHz |
 
-The first three records are mandatory. `SCHEMA` may occur zero or more times.
-Schema type is `0` (string), `1` (int), `2` (bool), or `3` (float); string
-values are hexadecimal UTF-8; options are a
-comma-separated list of hexadecimal strings. Numeric defaults and range hints
-are decimal text. Every key must be under `engines.<engine-name>.`.
+## Handshake
 
-## HostHello Payload
-
-```text
-protocol	1.0
-engine	<name>
-type	<keyboard|voice>
-config-dir	<hex-encoded UTF-8 path>
-data-dir	<hex-encoded UTF-8 path>
-state-dir	<hex-encoded UTF-8 path>
-```
-
-The path records carry the daemon's exact runtime roots, including command-line
-overrides. Workers use them instead of reconstructing paths from ambient XDG
-variables. Engine-persistent files belong below `<data-dir>/<engine-name>/`.
-
-Discovery starts the executable, reads and validates `EngineHello`, registers
-the complete schema atomically, and then closes the worker without sending
-`HostHello`. Normal activation repeats `EngineHello`, receives `HostHello`,
-and only then asks the engine to initialize its own implementation state.
-Workers must therefore keep pre-hello work cheap and must tolerate the host
-closing the channel after a discovery probe.
-
-The Host allows 5 seconds for `EngineHello` and 60 seconds for the first
-`init` request, which includes heavyweight startup after `HostHello`.
-
-## Payload Encoding
-
-| Item | Value |
-|------|-------|
-| Record separator | Newline |
-| Field separator | Tab |
-| Text fields | Lowercase hexadecimal UTF-8 bytes |
-| End marker | `END` (optional; ignored by the host) |
+| Field | Wire order |
+|---|---|
+| Both hellos | Major and minor versions as two `u16` values, engine name string, kind byte (0 keyboard, 1 voice) |
+| Remaining `EngineHello` fields | List of schema fields |
+| Schema field | Key, typed default, optional label and section, minimum/maximum/step as three `i32` values, string options list, optional runtime property |
+| Schema key | Must begin with `engines.<engine-name>.` |
+| Typed default | Tag byte then value (0 string, 1 signed `i32`, 2 boolean, 3 finite `f64`) |
+| Remaining `HostHello` fields | Config, data, and state directories as three strings |
+| Request ID | Zero for both hellos, nonzero for requests |
+| Discovery | The host may close after validating `EngineHello` |
+| Activation | The worker waits for `HostHello` before loading models or opening sessions |
+| Persistent files | `<data-dir>/<engine-name>/` |
 
 ## Requests
 
-| Operation | Arguments | Response records |
-|-----------|-----------|------------------|
-| `init` | None | `OK` or `ERR` |
-| `deactivate` | None | `OK` or `ERR` |
-| `focus-in` | Context id | `OK`, optional `ACTIVE_MODE` |
-| `focus-out` | Context id | `OK` or `ERR` |
-| `reset` | Context id | `OK`, optional `ACTIVE_MODE` |
-| `reload-config` | None | `OK` or `ERR` |
-| `availability` | None | `AVAILABILITY`, optional `ACTIVE_MODE` |
-| `process-key` | Context id and key fields | `RESULT`, composition records, optional `ACTIVE_MODE` |
-| `process-audio` | Hexadecimal little-endian `f32` samples | Optional `TEXT` |
-| `list-modes` | None | Zero or more `MODE` records |
-| `get-active-mode` | Context id | Optional `ACTIVE_MODE` |
-| `set-active-mode` | Context id and hexadecimal mode id | `OK` or `ERR`, optional `ACTIVE_MODE` |
-| `commit-candidate` | Context id and candidate index | `OK`, `ERR`, or composition records |
-| `list-commands` | None | Zero or more `COMMAND` records |
-| `invoke-command` | Hexadecimal command id | `OK` or `ERR` |
-| `shutdown` | None | Worker exits without a response |
+| Tag byte | Request | Arguments in wire order |
+|---|---|---|
+| 1 | Initialize | None |
+| 2 | Shutdown | None, host waits for process exit |
+| 3 | Deactivate | None |
+| 4, 5, 6 | FocusIn, FocusOut, Reset | Context ID (`u64`) |
+| 7 | ReloadConfig | None |
+| 8 | ProcessKey | Context ID, state byte (0 press, 1 release), keycode, keysym, modifiers and Unicode as `u32`, time as `u64`, repeat boolean, base keysym as `u32` |
+| 9 | Availability | None |
+| 10 | ProcessAudio | Audio |
+| 11 | ListModes | None |
+| 12 | GetActiveMode | Context ID |
+| 13 | SetActiveMode | Context ID, optional mode ID |
+| 14 | CommitCandidate | Context ID, signed `i32` index |
+| 15 | ListCommands | None |
+| 16 | InvokeCommand | Command ID string |
+| 17 | Cancel | Target request ID (`u64`) |
 
 ## Response Records
 
-| Record | Fields |
-|--------|--------|
-| `OK` | None |
-| `ERR` | Error code or human-readable message; command errors use `NOT_FOUND` or `NOT_SUPPORTED` |
-| `RESULT` | `NOT_HANDLED`, `HANDLED`, or `PASS_THROUGH`; the legacy aliases `COMPOSING` and `COMMITTED` decode to `HANDLED` |
-| `AVAILABILITY` | `UNINITIALIZED`, `PREPARING`, `READY`, or `FAILED` |
-| `TEXT` | Hexadecimal UTF-8 text |
-| `MODE` | Mode metadata fields |
-| `ACTIVE_MODE` | Mode metadata fields |
-| `COMMAND` | Hexadecimal id and hexadecimal label |
-| `COMPOSITION` | Cursor, page, selection, segment, and candidate fields |
-| `COMMIT` | Hexadecimal UTF-8 text |
-| `CLEAR` | None |
+| Tag byte | Record in the ordered reply list | Value |
+|---|---|---|
+| 1 | Ok | None |
+| 2 | Error | Message string |
+| 3 | KeyResult | Byte (0 NotHandled, 1 Handled, 2 PassThrough) |
+| 4 | Availability | Byte (0 Uninitialized, 1 Preparing, 2 Ready, 3 Failed) |
+| 5 | Text | Transcript string |
+| 6, 8 | Mode, ActiveMode | Mode metadata |
+| 7 | Command | ID and label strings |
+| 9 | Composition | Paging, selection, segments and candidates |
+| 10 | Commit | Text string |
+| 11 | Clear | None |
+
+- [Message codec and exact nested field order](../../crates/typio-engine-protocol/src/message.rs)
+- [Discovery, sandbox policy and request deadlines](engine-discovery.md)

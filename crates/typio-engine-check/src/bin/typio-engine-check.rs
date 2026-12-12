@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use typio_engine_check::{
-    CheckCategory, CheckResult, CheckStatus, Summary, VetReport, resource, vet_manifest,
+    CheckCategory, CheckResult, CheckStatus, Summary, VetReport, VoiceFixtures, resource,
+    vet_with_fixtures,
 };
 
 const USAGE: &str = "\
@@ -16,6 +17,8 @@ do not fail the gate.
 
 Options:
     --package <dir>    Package root for resource checks (auto-detected otherwise)
+    --model-dir <dir>  Copy regular files into isolated data/typio/<engine>/
+    --audio-f32 <file> Probe with raw 16 kHz mono little-endian f32 speech
     --only <dims>      Comma-separated: protocol, behavior, resource
     --check <name>     Run/report only the named check
     --list             List dimensions and exit
@@ -28,6 +31,8 @@ Examples:
 struct Args {
     manifest_path: PathBuf,
     package: Option<PathBuf>,
+    model_dir: Option<PathBuf>,
+    audio: Option<PathBuf>,
     only: Option<Vec<CheckCategory>>,
     check: Option<String>,
 }
@@ -69,11 +74,25 @@ fn main() -> ExitCode {
 fn parse_args(argv: &[String]) -> Result<Args, String> {
     let mut manifest_path = None;
     let mut package = None;
+    let mut model_dir = None;
+    let mut audio = None;
     let mut only = None;
     let mut check = None;
     let mut index = 1;
     while index < argv.len() {
         match argv[index].as_str() {
+            "--model-dir" => {
+                index += 1;
+                model_dir = Some(PathBuf::from(
+                    argv.get(index).ok_or("--model-dir needs a directory")?,
+                ));
+            }
+            "--audio-f32" => {
+                index += 1;
+                audio = Some(PathBuf::from(
+                    argv.get(index).ok_or("--audio-f32 needs a file")?,
+                ));
+            }
             "--package" => {
                 index += 1;
                 package = Some(PathBuf::from(
@@ -113,13 +132,36 @@ fn parse_args(argv: &[String]) -> Result<Args, String> {
     Ok(Args {
         manifest_path: manifest_path.ok_or("missing <typio-engine-*.toml>")?,
         package,
+        model_dir,
+        audio,
         only,
         check,
     })
 }
 
 fn run(args: Args) -> Result<Summary, String> {
-    let mut report = vet_manifest(&args.manifest_path, args.package.as_deref())
+    let audio = args
+        .audio
+        .map(|path| {
+            use std::io::Read;
+            let mut bytes = Vec::new();
+            let limit = typio_engine_protocol::MAX_PAYLOAD_LEN - 5;
+            std::fs::File::open(&path)
+                .and_then(|f| f.take(limit as u64 + 1).read_to_end(&mut bytes))
+                .map_err(|e| format!("read {}: {e}", path.display()))?;
+            if bytes.is_empty() || bytes.len() > limit || bytes.len() % 4 != 0 {
+                return Err(
+                    "expected non-empty f32 audio within the protocol frame limit".to_string(),
+                );
+            }
+            Ok(bytes)
+        })
+        .transpose()?;
+    let fixtures = VoiceFixtures {
+        model_dir: args.model_dir.as_deref(),
+        audio: audio.as_deref(),
+    };
+    let mut report = vet_with_fixtures(&args.manifest_path, args.package.as_deref(), fixtures)
         .map_err(|error| error.to_string())?;
     filter_results(&mut report, args.only.as_deref(), args.check.as_deref())?;
 
@@ -151,6 +193,15 @@ fn filter_results(
     check: Option<&str>,
 ) -> Result<(), String> {
     if let Some(categories) = only {
+        for category in categories {
+            if !report
+                .results
+                .iter()
+                .any(|result| result.category == *category)
+            {
+                return Err(format!("no {} checks ran", category.label()));
+            }
+        }
         report
             .results
             .retain(|result| categories.contains(&result.category));

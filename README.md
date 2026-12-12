@@ -59,7 +59,7 @@ cargo test -p typio-daemon
 The binaries are produced at `target/release/typio`,
 `target/release/typioctl`, and `target/release/typio-settings`. Install them
 along with the systemd service, desktop metadata, icons, and example configs
-with `cargo xtask install`.
+with `cargo run --locked -p xtask -- install`.
 
 See [How to Package for Distribution](docs/how-to/package-for-distribution.md)
 for installable layouts and a packaging checklist, and

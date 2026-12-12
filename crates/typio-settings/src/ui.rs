@@ -2,8 +2,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use optics_app::Frame;
-use optics_app::ui::patterns::{Nav, ToastLevel, ToastQueue, nav_replace};
+use optics_app::ui::patterns::{ComboBox, ComboBoxItem, Nav, ToastLevel, ToastQueue, nav_replace};
 use optics_app::ui::{Icon, TextBuf};
+use optics_app::window;
 use serde_json::json;
 
 use crate::events::{Event, EventWorker};
@@ -34,7 +35,7 @@ pub struct AppState {
     status: String,
     toasts: ToastQueue,
     last_refresh: Instant,
-    events: EventWorker,
+    events: Option<EventWorker>,
     buffers: HashMap<String, TextBuf>,
     dirty: HashSet<String>,
     expanded_sections: HashSet<String>,
@@ -42,8 +43,8 @@ pub struct AppState {
     platform: Option<PlatformConfig>,
     platform_error: Option<String>,
     platform_save_at: Option<Instant>,
-    theme: i32,
-    candidate_layout: i32,
+    theme: usize,
+    candidate_layout: usize,
     font_size: f32,
     /// Index into [`FONT_FAMILIES`].
     font_family: i32,
@@ -69,7 +70,7 @@ impl AppState {
             .unwrap_or(0);
         let candidate_layout = platform
             .as_ref()
-            .map(|config| i32::from(config.candidate_layout() == "vertical"))
+            .map(|config| usize::from(config.candidate_layout() == "vertical"))
             .unwrap_or(0);
         let font_size = platform
             .as_ref()
@@ -100,7 +101,7 @@ impl AppState {
             status: String::new(),
             toasts: ToastQueue::new(),
             last_refresh: Instant::now() - REFRESH_RETRY,
-            events: EventWorker::start(),
+            events: Some(EventWorker::start()),
             buffers: HashMap::new(),
             dirty: HashSet::new(),
             expanded_sections: HashSet::new(),
@@ -219,18 +220,37 @@ impl AppState {
         }
 
         let mut changed = false;
-        changed |= frame.dropdown("Theme", &mut self.theme, &["System", "Light", "Dark"]);
-        changed |= frame.dropdown(
-            "Candidate layout",
-            &mut self.candidate_layout,
-            &["Horizontal", "Vertical"],
-        );
+        frame.row().gap(12.0).items_center().show(|frame| {
+            frame.text("Theme").width(140.0).show();
+            changed |= frame.segmented(
+                "appearance_theme",
+                &mut self.theme,
+                &["System", "Light", "Dark"],
+            );
+        });
+        frame.row().gap(12.0).items_center().show(|frame| {
+            frame.text("Candidate layout").width(140.0).show();
+            changed |= frame.segmented(
+                "appearance_candidate_layout",
+                &mut self.candidate_layout,
+                &["Horizontal", "Vertical"],
+            );
+        });
         changed |= frame.slider("Font size", &mut self.font_size, 6.0, 72.0);
         frame
             .text(&format!("{:.0} pt", self.font_size))
             .size(12.0)
             .show();
-        changed |= frame.dropdown("Font family", &mut self.font_family, &FONT_FAMILY_LABELS);
+        let font_items: Vec<ComboBoxItem> = FONT_FAMILY_LABELS
+            .iter()
+            .map(|label| ComboBoxItem::new(*label))
+            .collect();
+        frame.row().gap(12.0).items_center().show(|frame| {
+            frame.text("Font family").width(140.0).show();
+            changed |= ComboBox::new("appearance_font_family")
+                .show(frame, &font_items, &mut self.font_family)
+                .changed;
+        });
         changed |= frame.checkbox(
             "Show input mode in the panel",
             &mut self.panel_mode_indicator,
@@ -252,6 +272,7 @@ impl AppState {
 
         if changed {
             self.platform_save_at = Some(Instant::now() + PLATFORM_SAVE_DELAY);
+            window::schedule_wake_ms(PLATFORM_SAVE_DELAY.as_millis() as u32);
             self.status = "Saving panel settings…".to_owned();
         }
     }
@@ -262,13 +283,12 @@ impl AppState {
         frame.label("Choose the active language and engines, then tune engine options.");
 
         if !self.snapshot.languages.is_empty() {
-            let labels: Vec<String> = self
+            let items: Vec<ComboBoxItem> = self
                 .snapshot
                 .languages
                 .iter()
-                .map(|language| language.tag.clone())
+                .map(|language| ComboBoxItem::new(&language.tag))
                 .collect();
-            let items: Vec<&str> = labels.iter().map(String::as_str).collect();
             let mut selected = self
                 .snapshot
                 .languages
@@ -277,9 +297,14 @@ impl AppState {
                     language.active || language.tag == self.snapshot.active_language
                 })
                 .unwrap_or_default() as i32;
-            if frame.dropdown("Active language", &mut selected, &items)
-                && let Some(language) = self.snapshot.languages.get(selected as usize)
-            {
+            let mut changed = false;
+            frame.row().gap(12.0).items_center().show(|frame| {
+                frame.text("Active language").width(140.0).show();
+                changed = ComboBox::new("input_active_language")
+                    .show(frame, &items, &mut selected)
+                    .changed;
+            });
+            if changed && let Some(language) = self.snapshot.languages.get(selected as usize) {
                 *action = Some(Action::UseLanguage(language.tag.clone()));
             }
         } else {
@@ -426,7 +451,14 @@ impl AppState {
         } else {
             Icon::ChevronRight
         };
-        if frame.action(label).icon(icon).subtle().show().clicked {
+        if frame
+            .action(label)
+            .id(id)
+            .icon(icon)
+            .subtle()
+            .show()
+            .clicked
+        {
             if open {
                 expanded.remove(id);
             } else {
@@ -474,18 +506,23 @@ impl AppState {
                     .iter()
                     .position(|choice| choice == &entry.text_value())
                     .unwrap_or_default() as i32;
-                let choices: Vec<&str> = entry.choices.iter().map(String::as_str).collect();
-                if frame.dropdown("Value", &mut selected, &choices)
-                    && let Some(value) = entry.choices.get(selected as usize)
-                {
-                    *action = Some(Action::SetConfig {
-                        key: entry.key.clone(),
-                        value: value.clone(),
-                    });
-                }
-                if frame.button("Use default") {
-                    *action = Some(Action::UnsetConfig(entry.key.clone()));
-                }
+                let choices: Vec<ComboBoxItem> =
+                    entry.choices.iter().map(ComboBoxItem::new).collect();
+                frame.row().gap(8.0).items_center().show(|frame| {
+                    if ComboBox::new("value_choice")
+                        .show(frame, &choices, &mut selected)
+                        .changed
+                        && let Some(value) = entry.choices.get(selected as usize)
+                    {
+                        *action = Some(Action::SetConfig {
+                            key: entry.key.clone(),
+                            value: value.clone(),
+                        });
+                    }
+                    if frame.button("Use default") {
+                        *action = Some(Action::UnsetConfig(entry.key.clone()));
+                    }
+                });
             } else {
                 let (edited, submitted) = {
                     let buffer = self
@@ -617,8 +654,11 @@ impl AppState {
     }
 
     fn poll_events(&mut self) {
+        let Some(events) = &self.events else {
+            return;
+        };
         let mut changed = false;
-        while let Ok(event) = self.events.try_recv() {
+        while let Ok(event) = events.try_recv() {
             match event {
                 Event::Changed => changed = true,
                 Event::Disconnected(error) => {
@@ -627,16 +667,32 @@ impl AppState {
                 }
             }
         }
-        if changed || (!self.connected && self.last_refresh.elapsed() >= REFRESH_RETRY) {
+        if changed {
             self.refresh();
+        } else if !self.connected {
+            let elapsed = self.last_refresh.elapsed();
+            if elapsed >= REFRESH_RETRY {
+                self.refresh();
+            } else {
+                let remaining_ms = (REFRESH_RETRY - elapsed)
+                    .as_millis()
+                    .clamp(1, u32::MAX as u128);
+                window::schedule_wake_ms(remaining_ms as u32);
+            }
         }
     }
 
     fn flush_platform_if_due(&mut self) {
-        if self
-            .platform_save_at
-            .is_none_or(|deadline| Instant::now() < deadline)
-        {
+        let Some(deadline) = self.platform_save_at else {
+            return;
+        };
+        let now = Instant::now();
+        if now < deadline {
+            let remaining_ms = deadline
+                .saturating_duration_since(now)
+                .as_millis()
+                .clamp(1, u32::MAX as u128);
+            window::schedule_wake_ms(remaining_ms as u32);
             return;
         }
         self.platform_save_at = None;
@@ -676,6 +732,161 @@ impl AppState {
                 self.toasts.push(&message, ToastLevel::Error, 0.0);
                 self.status = message;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Engine, EngineCommand, Language};
+    use optics_app::ui::{Input, Ui};
+
+    fn sample_state() -> AppState {
+        let mut expanded_sections = HashSet::new();
+        expanded_sections.insert("input_behavior".to_owned());
+        expanded_sections.insert("rime".to_owned());
+        expanded_sections.insert("whisper".to_owned());
+        expanded_sections.insert("daemon_status".to_owned());
+
+        let snapshot = Snapshot {
+            daemon_version: "0.6.12".to_owned(),
+            languages: vec![
+                Language {
+                    tag: "zh-CN".to_owned(),
+                    active: true,
+                },
+                Language {
+                    tag: "en-US".to_owned(),
+                    active: false,
+                },
+            ],
+            active_language: "zh-CN".to_owned(),
+            engines: vec![
+                Engine {
+                    name: "rime".to_owned(),
+                    kind: "keyboard".to_owned(),
+                    display_name: "Rime".to_owned(),
+                    active: true,
+                    properties: vec![
+                        ConfigEntry {
+                            key: "engines.rime.page_size".to_owned(),
+                            field_type: "int".to_owned(),
+                            value: json!(5),
+                            source: "default".to_owned(),
+                            label: "Page size".to_owned(),
+                            section: "rime".to_owned(),
+                            choices: vec![],
+                        },
+                        ConfigEntry {
+                            key: "engines.rime.mode".to_owned(),
+                            field_type: "string".to_owned(),
+                            value: json!("auto"),
+                            source: "default".to_owned(),
+                            label: "Mode".to_owned(),
+                            section: "rime".to_owned(),
+                            choices: vec!["auto".to_owned(), "ascii".to_owned()],
+                        },
+                    ],
+                    commands: vec![EngineCommand {
+                        id: "deploy".to_owned(),
+                        label: "Deploy".to_owned(),
+                    }],
+                },
+                Engine {
+                    name: "whisper".to_owned(),
+                    kind: "voice".to_owned(),
+                    display_name: "Whisper".to_owned(),
+                    active: false,
+                    properties: vec![ConfigEntry {
+                        key: "engines.whisper.vad".to_owned(),
+                        field_type: "bool".to_owned(),
+                        value: json!(true),
+                        source: "user".to_owned(),
+                        label: "Voice activity detection".to_owned(),
+                        section: "whisper".to_owned(),
+                        choices: vec![],
+                    }],
+                    commands: vec![],
+                },
+            ],
+            config: vec![
+                ConfigEntry {
+                    key: "keyboard.default_layout".to_owned(),
+                    field_type: "string".to_owned(),
+                    value: json!("us"),
+                    source: "default".to_owned(),
+                    label: "Default layout".to_owned(),
+                    section: "keyboard".to_owned(),
+                    choices: vec!["us".to_owned(), "dvorak".to_owned()],
+                },
+                ConfigEntry {
+                    key: "shortcuts.switch_engine".to_owned(),
+                    field_type: "string".to_owned(),
+                    value: json!("Control+Space"),
+                    source: "default".to_owned(),
+                    label: "Switch engine".to_owned(),
+                    section: "shortcuts".to_owned(),
+                    choices: vec![],
+                },
+                ConfigEntry {
+                    key: "logging.level".to_owned(),
+                    field_type: "string".to_owned(),
+                    value: json!("info"),
+                    source: "default".to_owned(),
+                    label: "Log level".to_owned(),
+                    section: "advanced".to_owned(),
+                    choices: vec!["debug".to_owned(), "info".to_owned(), "warn".to_owned()],
+                },
+            ],
+            daemon_status: json!({ "state": "ready" }),
+        };
+
+        AppState {
+            page: 0,
+            pending_page: None,
+            snapshot,
+            connected: true,
+            status: "Settings are up to date.".to_owned(),
+            toasts: ToastQueue::new(),
+            last_refresh: Instant::now(),
+            events: None,
+            buffers: HashMap::new(),
+            dirty: HashSet::new(),
+            expanded_sections,
+            platform: None,
+            platform_error: None,
+            platform_save_at: None,
+            theme: 0,
+            candidate_layout: 0,
+            font_size: 11.0,
+            font_family: 0,
+            panel_mode_indicator: true,
+            anchor_probe: true,
+            anchor_probe_timeout_ms: 150.0,
+        }
+    }
+
+    #[test]
+    fn all_settings_pages_render_without_overflow_or_duplicate_ids() {
+        let mut ui = Ui::headless().expect("create headless ui");
+        let mut state = sample_state();
+        let input = Input::new((960.0, 720.0), 1.0 / 60.0);
+
+        for page in 0..PAGE_TITLES.len() as u32 {
+            state.pending_page = Some(page);
+            ui.frame(&input, |frame| state.frame(frame));
+            let stats = ui.stats();
+            assert!(
+                stats.overflow.is_empty(),
+                "page {page} overflowed: {:?}",
+                stats.overflow
+            );
+            assert_eq!(
+                stats.duplicate_count, 0,
+                "page {page} had sibling ID collision (id={}, parent={})",
+                stats.duplicate_id, stats.duplicate_parent_id
+            );
         }
     }
 }

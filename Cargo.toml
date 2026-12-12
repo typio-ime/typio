@@ -56,9 +56,9 @@ xkbcommon = "0.9"
 # ../optics/crates/* and sets `[env] OPTICS_DYNAMIC = "1"` for fast
 # shared-library iteration; downstream packagers that prefer shared system
 # libraries can set `OPTICS_DYNAMIC=1` in the build environment.
-optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.101", features = ["static"] }
-optics-text = { git = "https://github.com/ming2k/optics", tag = "v0.0.101", features = ["static"] }
-optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.101", features = ["static"] }
+optics-gfx = { git = "https://github.com/ming2k/optics", tag = "v0.0.106", features = ["static"] }
+optics-text = { git = "https://github.com/ming2k/optics", tag = "v0.0.106", features = ["static"] }
+optics-app = { git = "https://github.com/ming2k/optics", tag = "v0.0.106", features = ["static"] }
 wayland-sys = "0.31"
 tracing = "0.1"
 tracing-log = "0.2"

@@ -347,7 +347,7 @@ fn create_dir_all_mode(path: &Path, mode: u32) -> Result<()> {
     let mut missing = Vec::new();
     let mut current = Some(path);
     while let Some(dir) = current {
-        if dir.exists() {
+        if dir.as_os_str().is_empty() || dir.exists() {
             break;
         }
         missing.push(dir.to_path_buf());

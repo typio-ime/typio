@@ -11,7 +11,7 @@ The host starts one executable for each active engine. Before `exec`, it maps a
 private full-duplex socket to fd 3 and sets:
 
 ```text
-TYPIO_ENGINE_PROTOCOL=1.0
+TYPIO_ENGINE_PROTOCOL=2.0
 TYPIO_ENGINE_FD=3
 ```
 
@@ -28,7 +28,7 @@ The lifecycle is:
    overrides; workers must not guess these paths from ambient XDG variables.
 4. The host sends typed `Request` frames; the engine returns one `Reply` with
    the same request id.
-5. A `Shutdown` request asks the worker to exit cleanly without a reply.
+5. A `Shutdown` request asks the worker to exit cleanly. The host does not wait for a reply.
 
 After malformed input, a request-id mismatch, or a broken channel, the stream
 is discarded. Neither peer attempts byte-stream resynchronization.
@@ -40,14 +40,14 @@ All integer fields are network byte order.
 | Offset | Size | Meaning |
 |---:|---:|---|
 | 0 | 4 | `TYEP` magic |
-| 4 | 2 | major version (`1`) |
+| 4 | 2 | major version (`2`) |
 | 6 | 2 | minor version (`0`) |
 | 8 | 4 | message type |
 | 12 | 4 | reserved flags |
 | 16 | 8 | request id |
 | 24 | 4 | payload length |
 
-Payloads are limited to 8 MiB. The public `Frame`, `EngineHello`, `HostHello`,
+Payloads are limited to 32 MiB. The public `Frame`, `EngineHello`, `HostHello`,
 `Request`, `Reply`, and record types are the canonical encoding. Do not copy
 Rust layout or use `repr(C)` across the process boundary.
 

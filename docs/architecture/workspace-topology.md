@@ -125,13 +125,15 @@ clients only over TIP.
 | Cargo configuration | Default, or `.cargo/config.example.toml` | `.cargo/config.toml` copied from `.cargo/optics-local.toml` |
 
 The workspace pins the orthogonal Optics crates to one tagged Optics release
-(tag `v0.0.101` in `[workspace.dependencies]` at the time of writing), each with
+(tag `v0.0.106` in `[workspace.dependencies]` at the time of writing), each with
 the `static` feature. Each consumer depends only on the layers it uses:
 `optics-gfx` and `optics-text` for the daemon and host platform, and
 `optics-app` for the settings application. `optics-app` pulls in the
 `optics-ui`, `optics-window`, and `optics-gfx` layers and re-exports them as
-`optics_app::{ui, window, gfx}`. Raw FFI is reachable through each crate's
-`sys` re-export (`optics_gfx::sys`, `optics_text::sys`). The native Optics
+`optics_app::{ui, window, gfx}`. Typio consumes the safe Rust wrapper APIs
+(`Canvas::new_cpu`, `CanvasSession`, `Text::measure_only`, `ComboBox`, `Nav`,
+`ToastQueue`); raw FFI via `optics_gfx::sys` is limited to zero-copy CPU pixel
+borrowing (`optics_gfx_canvas_read_pixels`) on the panel SHM hot path. The native Optics
 libraries have no Cargo-native build yet, so contributors compile the sibling
 Optics tree with Meson and point the `-sys` build scripts underneath those
 crates at it:
@@ -149,8 +151,9 @@ are present the `-sys` crates link Optics statically while keeping system
 libraries dynamic, and Typio binaries require no build-tree rpath or runtime
 Optics shared libraries. A shared-only build tree fails the link under that
 feature unless `OPTICS_DYNAMIC=1` is set. When linking against shared Optics
-libraries through `OPTICS_DYNAMIC=1`, the Typio build scripts derive those
-directories and bake an `-Wl,-rpath` into the binaries so neither a system
+libraries through `OPTICS_DYNAMIC=1`, the Typio build scripts relay the
+`DEP_OPTICS_*_RS_RPATHS` Cargo `links` metadata republished by the `optics-*`
+crates and bake `-Wl,-rpath` into the binaries so neither a system
 install nor an `LD_LIBRARY_PATH` entry is required in the development loop.
 Linking directly to the Meson tree is the supported development path; an installed prefix works when `OPTICS_BUILD_DIR` and the
 per-library `*_BUILD_DIR` variables are unset.
