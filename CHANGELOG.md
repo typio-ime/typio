@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Resolve packaged worker names from libexec and development builds from Cargo output directories. Stage files with explicit permissions.
 - Use Optics v0.0.106 for the panel, tray icons and Settings. Check every Settings page for overflow and duplicate widget IDs.
 - Share worker launch, frame deadlines and handshake rules between the daemon and conformance checker. Add isolated model and speech fixtures with `--model-dir` and `--audio-f32`.
+- Update serde_json, event-listener, rustix and Tokio to patched releases. Replace yanked async-executor and pin-project-lite versions.
 
 ## [0.6.12] - 2026-12-07
 

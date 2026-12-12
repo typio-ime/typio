@@ -101,6 +101,7 @@ Common engines:
 - `typio-engine-rime.toml`: RIME-based Chinese keyboard (Cargo build)
 - `typio-engine-mozc.toml`: Mozc-based Japanese keyboard (Cargo build)
 - `typio-engine-sherpa.toml`: Sherpa-ONNX voice engine (Cargo build)
+- `typio-engine-whisper.toml`: Whisper voice engine (Cargo build)
 
 Package each engine separately so users choose only the ones they need. See
 the [Engine Discovery Reference](../reference/engine-discovery.md) for
