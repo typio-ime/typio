@@ -79,26 +79,26 @@ Guidance:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `enabled` | array (or comma-separated string) | every engine-declared language | Ordered cycle for the `switch_language` chord. May include tags no engine declares (layout-only languages). |
+| `enabled` | array (or comma-separated string) | every keyboard-engine-declared language | Ordered cycle for the `switch_language` chord. Entries that do not resolve to a registered keyboard engine are skipped. |
 
 Per-language engine selection lives in `[languages.<tag>]` tables:
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `keyboard` | string | first keyboard engine declaring `<tag>` | Keyboard engine for the language. `"none"` forces an empty slot: keys pass through raw with the system layout (layout-only languages such as Moroccan Darija). |
-| `voice` | string | first voice engine declaring `<tag>` | Voice engine for the language. `"none"` forces an empty slot. |
-| `icon` | string | *(language badge / generic)* | Freedesktop icon name for the tray/indicator when this language is active. Overrides the generic icon; outranked by an engine-supplied icon. Most useful for layout-only languages, which have no engine icon. |
+| `keyboard` | string | first keyboard engine declaring `<tag>` | Keyboard engine for the language. Must name a registered keyboard engine; an unregistered name falls back to declared engines. |
+| `voice` | string | first voice engine declaring `<tag>` | Voice engine for the language. `"none"` disables the optional voice slot for this language. |
+| `icon` | string | *(language badge / generic)* | Freedesktop icon name for the tray/indicator when this language is active. Overrides the language badge. |
 
 ```toml
 [languages]
-enabled = ["zh-Hans", "en", "ary"]
+enabled = ["zh-Hans", "en"]
 
 [languages.zh-Hans]
 keyboard = "rime"
-voice    = "whisper"
+voice    = "sherpa-onnx"
 
-[languages.ary]
-keyboard = "none"     # Moroccan Darija — layout-only: raw passthrough
+[languages.en]
+keyboard = "compose"
 ```
 
 At startup the daemon restores the persisted active language; the legacy
@@ -107,11 +107,10 @@ are enabled or declared.
 
 #### Tray icon and the language badge (ADR-0032)
 
-The tray icon is resolved by a precedence chain, most-specific first: the active
-engine's mode/schema icon → the engine manifest `icon` → `[languages.<tag>].icon`
-→ a **language text badge** → a generic glyph. The badge is a 1–3 glyph label
-rendered in the language's own script (中 / あ / الد / EN), so the icon reflects
-the active language even for layout-only languages with no engine (e.g. Darija).
+The tray icon is resolved by a precedence chain, most-specific first:
+`[languages.<tag>].icon` → a **language text badge** → a generic glyph. The
+badge is a 1–3 glyph label rendered in the language's own script (中 / あ / الد
+/ EN), so the icon reflects the active language independently of engine brand.
 Set `[languages.<tag>].icon` to override the badge with a themed icon. A voice
 engine, when active, shows as a microphone overlay on the icon's corner; *which*
 voice/keyboard engine is selected is shown in the tray menu and tooltip, not the
@@ -213,7 +212,7 @@ and voice engines follow the same activation priority:
 | Key | Type | Description |
 |-----|------|-------------|
 | `keyboard.engine` | string | Override keyboard engine to activate on startup (e.g. `"rime"`, `"compose"`). When omitted, the last-used engine is resumed. |
-| `voice.engine` | string | Override voice engine to activate on startup (e.g. `"whisper"`, `"sherpa-onnx"`). When omitted or the named engine is not installed, the first available voice engine is auto-selected. |
+| `voice.engine` | string | Override voice engine to activate on startup (e.g. `"sherpa-onnx"`). When omitted or the named engine is not installed, the first available voice engine is auto-selected. |
 
 ### Disabling engines
 
@@ -224,15 +223,11 @@ have many engines installed but only want a subset active.
 | Key | Type | Description |
 |-----|------|-------------|
 | `keyboard.disabled` | string | Comma-separated keyboard engine names to skip (e.g. `"rime, mozc"`). |
-| `voice.disabled` | string | Comma-separated voice engine names to skip (e.g. `"whisper"`). |
+| `voice.disabled` | string | Comma-separated voice engine names to skip (e.g. `"sherpa-onnx"`). |
 
 Per-engine voice settings (illustrative):
 
 ```toml
-[engines.whisper]
-language = "zh"
-model    = "base"      # ggml model name; place at ~/.local/share/typio/whisper/ggml-<model>.bin
-
 [engines.sherpa-onnx]
 language = "auto"
 model    = "sensevoice-small"   # directory name under ~/.local/share/typio/sherpa-onnx/

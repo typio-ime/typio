@@ -137,7 +137,7 @@ the reload.
 | `language.next` | `{}` | `{ active }` |
 | `language.prev` | `{}` | `{ active }` |
 
-`tag` is a [BCP 47](https://www.rfc-editor.org/info/bcp47) language tag (see [Configuration § Language tag format](configuration.md)). The list is the enabled cycle: the `languages.enabled` config key when set, otherwise every engine-declared language in registration order. Activating a language retargets the keyboard and voice slots together (archive ADR-0018); the keyboard slot resolves in order — the `languages.<tag>.keyboard` config override (`"none"` forces an empty slot), then the engine last used for that language, then the first engine declaring it in registration order. `language.next` / `language.prev` return invalid-params when fewer than two languages are enabled or declared.
+`tag` is a [BCP 47](https://www.rfc-editor.org/info/bcp47) language tag (see [Configuration § Language tag format](configuration.md)). The list is the enabled cycle: the `languages.enabled` config key when set (filtered to tags backed by a registered keyboard engine), otherwise every keyboard-engine-declared language in registration order. Activating a language requires resolving and activating a keyboard engine, then retargets the optional voice slot (ADR-0068); the keyboard slot resolves in order — the `languages.<tag>.keyboard` config override, then the engine last used for that language, then the first keyboard engine declaring it in registration order. `language.next` / `language.prev` return invalid-params when fewer than two languages are enabled or declared.
 
 ### `daemon.*`
 

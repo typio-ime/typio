@@ -599,8 +599,8 @@ mod tests {
     }
 
     #[test]
-    fn label_language_and_mode_no_engine() {
-        // Layout-only language (e.g. Darija): no engine segment at all.
+    fn label_language_only_no_engine() {
+        // When only a language tag is provided, compose_label renders its badge.
         let l = compose_label(Some("ary"), None, None, None, None).unwrap();
         assert_eq!(l, "الد");
     }
@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn summon_when_no_engine_still_uses_language() {
-        // Layout-only language: the language segment carries the banner.
+        // Language-only snapshot still renders the language badge.
         let mut ind = Indicator::new();
         let cfg = IndicatorConfig::default();
         let src = Sources::new().lang("ary");

@@ -13,28 +13,25 @@
 #
 # For the full reference of every key, see docs/reference/configuration.md.
 
-# ── Languages (the user-facing switch unit, ADR-0031) ───────────────
-# Ctrl+Shift cycles this list in order. Each language resolves to one
-# keyboard engine and one voice engine; a language no keyboard engine
-# declares is layout-only — keys pass through with the system layout.
-# When [languages] is absent, the cycle is every engine-declared
+# ── Languages (the user-facing switch unit, ADR-0031 / ADR-0068) ────
+# Ctrl+Shift cycles this list in order. Each active language resolves to a
+# registered keyboard engine (and an optional voice engine); tags without a
+# registered keyboard engine are ignored. When no keyboard engines are
+# installed, Typio does not grab the keyboard and leaves all input events to
+# native system handling.
+# When [languages] is absent, the cycle is every keyboard-engine-declared
 # language; when no engine declares languages, Ctrl+Shift falls back to
 # keyboard-engine cycling.
 
 # [languages]
-# enabled = ["zh-Hans", "en", "ar-MA", "ary"]
+# enabled = ["zh-Hans", "en"]
 #
 # [languages.zh-Hans]
 # keyboard = "rime"
-# voice    = "whisper"
+# voice    = "sherpa-onnx"
 #
-# [languages.ar-MA]
-# keyboard = "none"      # layout-only: raw passthrough
-#
-# Moroccan Darija needs no engine — it is a layout-only language. Leave the
-# keyboard slot empty so keys pass through onto the system Arabic XKB layout.
-# [languages.ary]
-# keyboard = "none"
+# [languages.en]
+# keyboard = "compose"
 
 [keyboard]
 # Remember and restore the keyboard engine and engine mode per application.
@@ -68,17 +65,11 @@
 # voice engine is auto-selected.
 # [voice]
 # disabled = "sherpa-onnx"
-# engine = "whisper"
+# engine = "sherpa-onnx"
 
 # Voice engine settings (illustrative):
-#   - whisper:    model is ggml model name (base, small, medium, large)
-#                 place model at ~/.local/share/typio/whisper/ggml-<model>.bin
 #   - sherpa-onnx: model is the directory name under ~/.local/share/typio/sherpa-onnx/
 #                  containing a SenseVoice model and tokens.txt
-
-# [engines.whisper]
-# language = "zh"
-# model = "base"
 
 # [engines.sherpa-onnx]
 # language = "auto"

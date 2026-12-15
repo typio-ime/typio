@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **Retire layout-only languages and `languages.<tag>.keyboard = "none"` (ADR-0068)**: every activatable language now requires a registered keyboard engine; unbacked tags in `languages.enabled` are filtered out and omitted from the tray menu, while zero-engine setups stay passive without grabbing the keyboard.
+- **Release-triggered switch chord & pass-through output flushing**: handle `shortcuts.switch_language` on key release with proper composition/candidate cleanup, suppress firing and trailing switch-chord modifier releases from reaching engines, and drain/flush engine output before forwarding unconsumed keys.
+- **Focus voice engine defaults on `sherpa-onnx`**: remove `typio-engine-whisper` from the sibling manifest loader smoke tests, config examples, and documentation in favor of `typio-engine-sherpa`.
+
 ## [0.6.13] - 2026-12-12
 
 ### Changed

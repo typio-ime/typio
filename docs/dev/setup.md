@@ -82,10 +82,9 @@ projects/
 ├── typio/                        # host + framework + clients + settings GUI
 ├── engines/
 │   ├── typio-engine-compose/     # Cargo: Latin + compose-key keyboard
-│   ├── typio-engine-rime/        # Meson: RIME-based Chinese keyboard
-│   ├── typio-engine-mozc/        # Meson: Mozc-based Japanese keyboard
-│   ├── typio-engine-sherpa/      # Meson: sherpa-onnx voice input
-│   └── typio-engine-whisper/     # Meson: whisper.cpp voice input
+│   ├── typio-engine-rime/        # Cargo: RIME-based Chinese keyboard
+│   ├── typio-engine-mozc/        # Cargo: Mozc-based Japanese keyboard
+│   └── typio-engine-sherpa/      # Cargo: sherpa-onnx voice input
 └── optics/
     ├── libs/gfx/, libs/text/     # C canvas and text shaping libraries; build in-tree and point OPTICS_BUILD_DIR at it
     ├── libs/window/, libs/ui/    # settings window and widget toolkit
@@ -244,7 +243,7 @@ nothing to transcribe with. Build an engine and pass its manifest directory to
 exercise input conversion or voice input.
 
 The engine repositories live under the sibling `engines/` umbrella.
-All five workers use Engine Protocol v2.
+All four workers use Engine Protocol v2.
 
 | Engine | Modality | Runtime requirements |
 |---|---|---|
@@ -252,7 +251,6 @@ All five workers use Engine Protocol v2.
 | `typio-engine-rime` | Keyboard | librime and installed schemas |
 | `typio-engine-mozc` | Keyboard | Reachable Mozc server |
 | `typio-engine-sherpa` | Voice | sherpa-onnx C API and SenseVoice model |
-| `typio-engine-whisper` | Voice | whisper.cpp and a GGML model |
 
 Build and validate a worker from the Typio checkout.
 

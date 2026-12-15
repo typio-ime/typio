@@ -2,7 +2,7 @@
 
 use crate::config::{Config, ConfigError, ConfigValue};
 use crate::config_schema;
-use crate::core::engine::{EngineError, EngineMode};
+use crate::core::engine::{EngineError, EngineMode, EngineType};
 use crate::core::registry::{EngineRegistry, SwitchDirection};
 use std::cell::{Ref, RefCell, RefMut};
 use std::path::{Path, PathBuf};
@@ -174,9 +174,11 @@ impl TypioInstance {
         self.runtime.borrow().last_mode.clone()
     }
 
-    /// Enabled languages, falling back to registered engine declarations.
+    /// Enabled languages that have a registered keyboard engine, falling back
+    /// to registered keyboard engine declarations when `languages.enabled` is
+    /// unset.
     pub fn enabled_languages(&self) -> Vec<String> {
-        let configured = match self.config.value("languages.enabled") {
+        let configured: Vec<String> = match self.config.value("languages.enabled") {
             Some(ConfigValue::Array(values)) => values
                 .iter()
                 .filter_map(|value| match value {
@@ -194,10 +196,19 @@ impl TypioInstance {
                 .collect(),
             _ => Vec::new(),
         };
+        let registry = self.registry.borrow();
         if configured.is_empty() {
-            self.registry.borrow().known_languages()
+            registry.known_languages()
         } else {
             configured
+                .into_iter()
+                .filter(|tag| {
+                    let override_ = self.language_override(tag, "keyboard");
+                    registry
+                        .resolve_language_engine(tag, EngineType::Keyboard, override_.as_deref())
+                        .is_some()
+                })
+                .collect()
         }
     }
 
@@ -296,4 +307,89 @@ fn default_data_dir() -> PathBuf {
 
 fn default_state_dir() -> PathBuf {
     xdg_path("XDG_STATE_HOME", ".local/state").join("typio")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::engine::EngineInfo;
+    use crate::core::engine::backend::process::ProcessBackend;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_TEST_ID: AtomicU64 = AtomicU64::new(1);
+
+    fn temp_instance() -> (Box<TypioInstance>, PathBuf) {
+        let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "typio-runtime-instance-test-{}-{id}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let cfg = root.join("config");
+        let data = root.join("data");
+        let state = root.join("state");
+        let mut instance = TypioInstance::new_rust(
+            Some(cfg.to_string_lossy().as_ref()),
+            Some(data.to_string_lossy().as_ref()),
+            Some(state.to_string_lossy().as_ref()),
+            Vec::new(),
+        );
+        instance.init_rust().unwrap();
+        (instance, root)
+    }
+
+    fn register_keyboard(instance: &mut TypioInstance, name: &str, langs: &[&str]) {
+        let mut reg = instance.registry_rust_mut().unwrap();
+        let backend = ProcessBackend::new_mock(EngineInfo::new(name, EngineType::Keyboard));
+        reg.register(backend).unwrap();
+        reg.set_engine_languages(name, langs.iter().map(|s| s.to_string()).collect())
+            .unwrap();
+    }
+
+    #[test]
+    fn enabled_languages_drops_tags_without_keyboard_engine() {
+        let (mut instance, root) = temp_instance();
+        register_keyboard(&mut instance, "rime", &["zh"]);
+        register_keyboard(&mut instance, "compose", &["en"]);
+        instance.config_rust_mut().unwrap().set(
+            "languages.enabled",
+            ConfigValue::Array(vec![
+                ConfigValue::String("zh".into()),
+                ConfigValue::String("ary".into()),
+                ConfigValue::String("en".into()),
+            ]),
+        );
+
+        assert_eq!(instance.enabled_languages(), vec!["zh", "en"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn zero_engines_restore_and_cycle_return_not_found() {
+        let (instance, root) = temp_instance();
+        assert!(instance.enabled_languages().is_empty());
+        assert_eq!(instance.restore_language(), Err(EngineError::NotFound));
+        assert_eq!(
+            instance.cycle_language(SwitchDirection::Next),
+            Err(EngineError::NotFound)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn keyboard_none_override_does_not_empty_active_keyboard() {
+        let (mut instance, root) = temp_instance();
+        register_keyboard(&mut instance, "rime", &["zh"]);
+        instance
+            .config_rust_mut()
+            .unwrap()
+            .set("languages.zh.keyboard", ConfigValue::String("none".into()));
+
+        instance.activate_language("zh").unwrap();
+        assert_eq!(
+            instance.registry_rust().unwrap().active_keyboard_name(),
+            Some("rime")
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }

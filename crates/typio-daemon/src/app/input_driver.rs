@@ -6,12 +6,34 @@
 
 use std::time::Instant;
 
-use crate::input_method::KeyboardInput;
+use crate::input_method::{InputMethodState, KeyboardInput};
 use typio_host_types::Modifiers;
 
-use crate::keyboard::router::RepeatOutcome;
+use crate::keyboard::router::{KeyboardRouter, RepeatOutcome};
 
 use super::{App, DaemonEvent, arm_repeat, tray::cycle_active_language};
+
+/// Clear any in-flight composition, candidate popup, and host-selection state
+/// after the active keyboard engine changes, then re-send `focus_in` to the
+/// incoming engine when the input context was already focused.
+pub(super) fn reset_composition_after_keyboard_switch(
+    state: &mut InputMethodState,
+    router: &mut KeyboardRouter,
+) {
+    let was_focused = router.is_focused();
+    router.reset();
+    state.text_transaction_and_flush(None, Some(("", 0)));
+    router.preedit_tracking_reset();
+    state.composition.host_managed_selection = Default::default();
+    state.composition.set_candidate_page_state(false, false);
+    if !state.composition.candidates.is_empty() {
+        state.set_candidates(Vec::new(), 0);
+        state.mark_panel_dirty();
+    }
+    if was_focused {
+        router.focus_in();
+    }
+}
 
 impl App {
     pub(super) fn drive_pending_keys(&mut self, now: Instant) {
@@ -90,17 +112,6 @@ impl App {
                     } else if router.take_summon_indicator_requested() {
                         tracing::debug!(target: "typio.indicator", "summon-indicator shortcut");
                         let _ = self.event_tx.send(DaemonEvent::SummonIndicator);
-                    } else if router.take_switch_chord_fired() {
-                        // The configured switch chord just completed. Cycle
-                        // to the next language (reusing the engine last
-                        // used for it); with <2 languages the cycle
-                        // falls back to engine cycling. Suppresses
-                        // forwarding of the modifier press itself.
-                        tracing::debug!(target: "typio.indicator", "language-switch chord fired");
-                        if let Some(instance) = self.instance.as_ref() {
-                            cycle_active_language(instance);
-                        }
-                        let _ = self.event_tx.send(DaemonEvent::StateRefresh);
                     } else if router.take_voice_ptt_pressed() {
                         tracing::debug!(target: "typio.voice", "push-to-talk pressed");
                         let _ = timer.stop();
@@ -119,23 +130,32 @@ impl App {
                             Some(voice) => Some(format!("Voice: {}", voice.unavail_reason())),
                             None => Some("Voice: unavailable".to_string()),
                         };
-                    } else if consumed {
-                        // Engine consumed the key. Drain any output it
-                        // produced, then arm the repeat timer in engine
-                        // mode so the held key re-dispatches with
-                        // `is_repeat: true` (e.g. backspace deleting a
-                        // long preedit one character per repeat expiration).
+                    } else {
+                        // Always drain engine output even when the key passes
+                        // through: an engine may clear an active composition
+                        // while forwarding an application shortcut (e.g. Ctrl+C
+                        // cancelling compose mode) or emit PassThrough updates.
                         router.drain_commit();
                         router.drain_composition(state, now);
                         router.flush_pending_text_if_commit(state);
-                        if state.key_repeats(key.keycode) {
-                            router.on_consumed(key.clone(), Modifiers(mods));
-                            arm_repeat(timer, compositor_info, mods);
+                        if consumed {
+                            // Engine consumed the key. Arm the repeat timer in
+                            // engine mode so the held key re-dispatches with
+                            // `is_repeat: true` (e.g. backspace deleting a
+                            // long preedit one character per repeat expiration).
+                            if state.key_repeats(key.keycode) {
+                                router.on_consumed(key.clone(), Modifiers(mods));
+                                arm_repeat(timer, compositor_info, mods);
+                            }
+                        } else {
+                            // Flush any preedit clear staged by the engine
+                            // before forwarding the key so the application sees
+                            // a clean field when handling the forwarded shortcut.
+                            router.flush_pending_text_now(state);
+                            // Forwarded presses use the application's native repeat.
+                            // Only consumed presses use the host's repeat timer.
+                            state.forward_key(key.time, key.keycode, key.state);
                         }
-                    } else {
-                        // Forwarded presses use the application's native repeat.
-                        // Only consumed presses use the host's repeat timer.
-                        state.forward_key(key.time, key.keycode, key.state);
                     }
                 } else {
                     // `prepare_input` already released the application's
@@ -146,7 +166,7 @@ impl App {
                         router.on_unowned_release(&key);
                         continue;
                     }
-                    let consumed = match router.try_host_selection(&key, state, mods, now) {
+                    let _ = match router.try_host_selection(&key, state, mods, now) {
                         Some(handled) => handled,
                         None => router.dispatch_key(&key, mods),
                     };
@@ -158,7 +178,28 @@ impl App {
                             // "transcribing…" banner.
                             voice.stop();
                         }
-                    } else if consumed {
+                    } else if router.take_switch_chord_fired() {
+                        // The configured switch chord (Ctrl+Shift by default)
+                        // is release-triggered. Cycle to the next language
+                        // (or engine when <2 languages exist); only reset
+                        // composition and broadcast StateRefresh when the
+                        // active language or keyboard actually changed.
+                        tracing::debug!(target: "typio.indicator", "language-switch chord fired");
+                        let changed = self.instance.as_ref().is_some_and(cycle_active_language);
+                        if changed {
+                            self.active_keyboard_for_composition =
+                                self.instance.as_ref().and_then(|instance| {
+                                    instance.borrow().registry_rust().and_then(|registry| {
+                                        registry.active_keyboard_name().map(str::to_string)
+                                    })
+                                });
+                            reset_composition_after_keyboard_switch(state, router);
+                            let _ = self.event_tx.send(DaemonEvent::StateRefresh);
+                        }
+                    } else {
+                        // Drain engine output on release even when NotHandled
+                        // (e.g. a release-triggered compose chord emitting a
+                        // preedit or Clear without swallowing the modifier).
                         router.drain_commit();
                         router.drain_composition(state, now);
                         router.flush_pending_text_if_commit(state);

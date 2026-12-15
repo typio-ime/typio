@@ -479,11 +479,16 @@ impl EngineRegistry {
         Ok(())
     }
 
-    /// Languages declared by at least one registered engine, deduplicated in
-    /// registration order. The pseudo-tags `und` and `mul` are excluded.
+    /// Languages declared by at least one registered keyboard engine,
+    /// deduplicated in registration order. The pseudo-tags `und` and `mul`
+    /// are excluded.
     pub fn known_languages(&self) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
-        for slot in &self.slots {
+        for slot in self
+            .slots
+            .iter()
+            .filter(|s| s.backend.info().engine_type == EngineType::Keyboard)
+        {
             for lang in slot.backend.info().effective_languages() {
                 if Self::is_pseudo_tag(lang) {
                     continue;
@@ -537,16 +542,15 @@ impl EngineRegistry {
         Some(enabled[next].clone())
     }
 
-    /// Activate a language: re-resolve and retarget every modality slot.
+    /// Activate a language: resolve and activate a keyboard engine for `tag`,
+    /// then retarget the optional voice slot.
     ///
-    /// Per modality the engine is chosen by `override_` first (`"none"`
-    /// forces an empty slot; an unregistered override falls back), then the
-    /// first registered engine declaring a matching language. A modality
-    /// with no engine is deactivated — for keyboards this yields raw
-    /// passthrough, which is the contract for layout-only languages.
-    ///
-    /// Engine activation is best-effort: a failing engine deactivates its
-    /// slot instead of aborting the language switch.
+    /// A language must resolve to a registered keyboard engine to activate;
+    /// layout-only (no-engine) languages are not supported (ADR-0068). If no
+    /// keyboard engine matches `tag` or keyboard activation fails, this returns
+    /// an error without clearing the active keyboard or changing the active
+    /// language. Voice retargeting remains best-effort: `"none"` or an absent
+    /// voice engine deactivates the voice slot.
     pub fn activate_language(
         &mut self,
         tag: &str,
@@ -556,8 +560,11 @@ impl EngineRegistry {
         if tag.is_empty() {
             return Err(EngineError::InvalidArgument);
         }
-        self.retarget_modality(tag, EngineType::Keyboard, keyboard_override);
-        self.retarget_modality(tag, EngineType::Voice, voice_override);
+        let keyboard = self
+            .resolve_language_engine(tag, EngineType::Keyboard, keyboard_override)
+            .ok_or(EngineError::NotFound)?;
+        self.activate_keyboard(&keyboard)?;
+        self.retarget_voice(tag, voice_override);
         self.active_language = Some(tag.to_string());
         self.save_state();
         Ok(())
@@ -638,35 +645,31 @@ impl EngineRegistry {
         None
     }
 
-    fn retarget_modality(&mut self, tag: &str, engine_type: EngineType, override_: Option<&str>) {
-        let target = self.resolve_language_engine(tag, engine_type, override_);
-        let result = match (&target, engine_type) {
-            (Some(name), EngineType::Keyboard) => self.activate_keyboard(name),
-            (Some(name), EngineType::Voice) => self.activate_voice(name),
-            (None, EngineType::Keyboard) => self.deactivate_current_keyboard(),
-            (None, EngineType::Voice) => self.deactivate_current_voice(),
+    fn retarget_voice(&mut self, tag: &str, override_: Option<&str>) {
+        let target = self.resolve_language_engine(tag, EngineType::Voice, override_);
+        let result = match &target {
+            Some(name) => self.activate_voice(name),
+            None => self.deactivate_current_voice(),
         };
         if let Err(e) = result {
             log::warn!(
-                "Language '{}': engine '{}' activation failed ({:?}); slot deactivated",
+                "Language '{}': voice engine '{}' activation failed ({:?}); slot deactivated",
                 tag,
                 target.as_deref().unwrap_or("none"),
                 e
             );
-            let _ = match engine_type {
-                EngineType::Keyboard => self.deactivate_current_keyboard(),
-                EngineType::Voice => self.deactivate_current_voice(),
-            };
+            let _ = self.deactivate_current_voice();
         }
     }
 
-    /// Pick the engine that serves `tag` for one modality, or `None` for an
-    /// empty slot.
+    /// Pick the engine that serves `tag` for one modality, or `None` if no
+    /// registered engine matches.
     ///
-    /// Resolution order: an explicit `override_` first (`"none"` forces an
-    /// empty slot; an unregistered override falls back), then the keyboard
-    /// engine the user last used for this language, then the first
-    /// registered engine declaring the language (registration order).
+    /// Resolution order: an explicit `override_` first (for voice only,
+    /// `"none"` disables the optional voice slot; an unregistered override
+    /// falls back), then the keyboard engine the user last used for this
+    /// language, then the first registered engine declaring the language
+    /// (registration order).
     pub fn resolve_language_engine(
         &self,
         tag: &str,
@@ -674,7 +677,7 @@ impl EngineRegistry {
         override_: Option<&str>,
     ) -> Option<String> {
         if let Some(o) = override_.map(str::trim) {
-            if o.eq_ignore_ascii_case("none") {
+            if engine_type == EngineType::Voice && o.eq_ignore_ascii_case("none") {
                 return None;
             }
             if !o.is_empty() {
@@ -1321,7 +1324,9 @@ mod tests {
         register_keyboard_langs(&mut reg, "pinyin", &["zh-Hans"]);
         register_keyboard(&mut reg, "untagged"); // defaults to "und"
         register_voice_langs(&mut reg, "whisper", &["mul"]);
+        register_voice_langs(&mut reg, "sherpa-ja", &["ja"]);
 
+        // Voice-only languages do not enter the keyboard language list.
         assert_eq!(reg.known_languages(), vec!["zh-Hans", "zh-Hant"]);
     }
 
@@ -1330,6 +1335,7 @@ mod tests {
         let mut reg = EngineRegistry::new();
         register_keyboard_langs(&mut reg, "rime", &["zh-Hans"]);
         register_keyboard_langs(&mut reg, "pinyin", &["zh-Hans"]);
+        register_voice_langs(&mut reg, "whisper", &["mul"]);
 
         assert_eq!(
             reg.resolve_language_engine("zh-Hans", EngineType::Keyboard, None),
@@ -1344,9 +1350,15 @@ mod tests {
             reg.resolve_language_engine("zh-Hans", EngineType::Keyboard, Some("missing")),
             Some("rime".to_string())
         );
-        // "none" forces an empty slot.
+        // "none" is not a special keyboard value (ADR-0068); it falls back like
+        // any unregistered engine name.
         assert_eq!(
             reg.resolve_language_engine("zh-Hans", EngineType::Keyboard, Some("none")),
+            Some("rime".to_string())
+        );
+        // Voice remains optional and still honors "none".
+        assert_eq!(
+            reg.resolve_language_engine("zh-Hans", EngineType::Voice, Some("none")),
             None
         );
     }
@@ -1378,7 +1390,7 @@ mod tests {
     }
 
     #[test]
-    fn activate_language_layout_only_deactivates_keyboard() {
+    fn activate_language_requires_registered_keyboard_engine() {
         let mut reg = EngineRegistry::new();
         register_keyboard_langs(&mut reg, "rime", &["zh-Hans"]);
 
@@ -1386,11 +1398,14 @@ mod tests {
         assert_eq!(reg.active_keyboard_name(), Some("rime"));
         assert_eq!(reg.active_language(), Some("zh-Hans"));
 
-        // Layout-only language (e.g. Moroccan Darija): no engine declares it,
-        // so the keyboard slot empties and keys pass through.
-        reg.activate_language("ar-MA", None, None).unwrap();
-        assert_eq!(reg.active_keyboard_name(), None);
-        assert_eq!(reg.active_language(), Some("ar-MA"));
+        // Languages without a registered keyboard engine cannot be activated
+        // and leave the active keyboard and language untouched (ADR-0068).
+        assert_eq!(
+            reg.activate_language("ar-MA", None, None),
+            Err(EngineError::NotFound)
+        );
+        assert_eq!(reg.active_keyboard_name(), Some("rime"));
+        assert_eq!(reg.active_language(), Some("zh-Hans"));
     }
 
     #[test]

@@ -31,7 +31,6 @@ const REAL_MANIFESTS: &[(&str, &str)] = &[
     ("typio-engine-mozc", "typio-engine-mozc.toml"),
     ("typio-engine-rime", "typio-engine-rime.toml"),
     ("typio-engine-sherpa", "typio-engine-sherpa.toml"),
-    ("typio-engine-whisper", "typio-engine-whisper.toml"),
 ];
 
 fn resolve_manifest_path(engine_dir: &str, manifest_name: &str) -> Option<PathBuf> {
@@ -98,8 +97,8 @@ fn all_real_manifests_parse_and_validate() {
 #[test]
 fn all_real_manifests_register_into_typio_runtime() {
     let mut loader = EngineLoader::new();
-    // All engine repos ship `voice` type only for whisper; voice caps are
-    // required for that one. Add them so the manifest isn't refused.
+    // Enable voice capabilities so voice engine manifests (e.g. sherpa-onnx)
+    // are accepted during registration.
     loader.set_capabilities(typio_daemon::engine_loader::Capabilities::default().with_voice());
 
     let mut registry = typio_runtime::core::registry::EngineRegistry::new();

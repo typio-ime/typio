@@ -15,7 +15,7 @@
 /// and region suffixes are ignored. Order matters: longer prefixes first so
 /// "ary" wins over "ar" and "nb"/"nn" win over "no".
 const LANGUAGE_DISPLAY: &[(&str, &str, &str)] = &[
-    ("ary", "الدارجة", "الد"), // Moroccan Darija (layout-only)
+    ("ary", "الدارجة", "الد"), // Moroccan Darija
     ("ar", "العربية", "ع"),
     ("bn", "বাংলা", "বা"),
     ("ca", "Català", "CA"),

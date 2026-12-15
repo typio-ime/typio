@@ -215,6 +215,7 @@ impl KeyboardRouter {
         self.pending_output.composition = None;
         self.pending_commit_flush = None;
         self.preedit_coalescer.clear();
+        self.engine_tracked_mods = Modifiers::NONE;
         // Forget any preedit we claimed to have sent — the engine reset
         // may be followed by the compositor clearing the field on its
         // own, and the next composition must not be suppressed as a
@@ -600,31 +601,16 @@ impl KeyboardRouter {
         let bit = modifier_bit_for_keysym(key.keysym);
         let is_modifier_key = bit != Modifiers::NONE;
         // Whether to suppress this modifier's release from the engine.
-        // A release is only forwarded when the matching press was also
-        // forwarded; chord-suppressed presses get chord-suppressed
-        // releases so the engine never sees an unpaired event that
-        // could spuriously toggle state (e.g. Rime schema switch).
+        // A release is suppressed when the host's switch chord claims the
+        // gesture or when the matching press was never forwarded to the
+        // engine, preventing spurious state toggles (e.g. Rime ascii_mode).
         let mut suppress_engine_release = false;
         if is_modifier_key {
-            // Drive the release-triggered switch-chord state machine. It
-            // updates `physical_modifiers` and reports whether *this*
-            // release completes the Ctrl+Shift switch.
-            let chord_fired =
-                self.track_switch_modifier(bit, state == WL_KEYBOARD_KEY_STATE_PRESSED);
-            if chord_fired {
-                self.shortcut_fired = true;
-            }
-            if state == WL_KEYBOARD_KEY_STATE_RELEASED {
-                if (self.engine_tracked_mods.0 & bit.0) == 0
-                    && should_suppress_untracked_modifier_release(
-                        bit,
-                        self.shortcut_modifiers(xkb_mods_depressed),
-                    )
-                {
-                    suppress_engine_release = true;
-                }
-                self.engine_tracked_mods = Modifiers(self.engine_tracked_mods.0 & !bit.0);
-            }
+            suppress_engine_release = self.observe_modifier_key(
+                bit,
+                state == WL_KEYBOARD_KEY_STATE_PRESSED,
+                xkb_mods_depressed,
+            );
         } else {
             // Any non-modifier key pressed during a gesture taints it, so
             // the trailing Ctrl+Shift release won't switch (Ctrl+Shift+V
@@ -688,6 +674,42 @@ impl KeyboardRouter {
 
     fn shortcut_modifiers(&self, xkb_mods_depressed: u32) -> Modifiers {
         Modifiers(self.physical_modifiers.0 | xkb_mods_depressed)
+    }
+
+    /// Update switch-chord and engine modifier tracking for one modifier key
+    /// transition. Returns `true` when this release must be suppressed from
+    /// the active engine (either because the switch chord claimed the gesture
+    /// or because the matching press was never forwarded to the engine).
+    fn observe_modifier_key(
+        &mut self,
+        bit: Modifiers,
+        pressed: bool,
+        xkb_mods_depressed: u32,
+    ) -> bool {
+        let chord_mods = self.shortcuts.get(Shortcut::SwitchLanguage).modifiers;
+        let is_chord_mod = (chord_mods.0 & bit.0) != 0;
+        let trailing_switch_release = !pressed && is_chord_mod && self.shortcut_already_triggered;
+
+        let chord_fired = self.track_switch_modifier(bit, pressed);
+        if chord_fired {
+            self.shortcut_fired = true;
+        }
+
+        if pressed {
+            return false;
+        }
+
+        let mut suppress = chord_fired || trailing_switch_release;
+        if (self.engine_tracked_mods.0 & bit.0) == 0
+            && should_suppress_untracked_modifier_release(
+                bit,
+                self.shortcut_modifiers(xkb_mods_depressed),
+            )
+        {
+            suppress = true;
+        }
+        self.engine_tracked_mods = Modifiers(self.engine_tracked_mods.0 & !bit.0);
+        suppress
     }
 
     /// Advance the Ctrl+Shift engine-switch chord state machine for one
@@ -926,6 +948,14 @@ impl KeyboardRouter {
         if self.pending_commit_flush.is_some() {
             self.flush_pending_text(frontend);
         }
+    }
+
+    /// Flush any staged commit or preedit immediately, bypassing the coalescer
+    /// deadline. Used before forwarding an unconsumed key (e.g. a shortcut that
+    /// cancelled composition) so the compositor sees the preedit clear before
+    /// the forwarded key reaches the application.
+    pub fn flush_pending_text_now(&mut self, frontend: &mut InputMethodState) {
+        self.flush_pending_text(frontend);
     }
 
     /// Flush pure preedit only after its bounded coalescing deadline. Commit
@@ -1722,6 +1752,57 @@ mod tests {
             "Ctrl+Shift chord must still fire"
         );
         assert!(!router.take_switch_chord_fired(), "fires only once");
+    }
+
+    #[test]
+    fn switch_chord_suppresses_firing_and_trailing_modifier_releases() {
+        // Ctrl down -> Shift down -> Shift up -> Ctrl up: both the firing
+        // Shift release (which would otherwise reach Rime and flip ascii_mode)
+        // and the trailing Ctrl release must be suppressed from the engine.
+        let mut router = KeyboardRouter::new_for_test();
+        router.engine_tracked_mods = Modifiers(Modifiers::CTRL.0 | Modifiers::SHIFT.0);
+        assert!(!router.observe_modifier_key(Modifiers::CTRL, true, Modifiers::CTRL.0));
+        assert!(!router.observe_modifier_key(
+            Modifiers::SHIFT,
+            true,
+            Modifiers::CTRL.0 | Modifiers::SHIFT.0
+        ));
+        assert!(
+            router.observe_modifier_key(Modifiers::SHIFT, false, Modifiers::CTRL.0),
+            "firing release must be suppressed from the outgoing engine"
+        );
+        assert!(router.take_switch_chord_fired());
+        assert!(
+            router.observe_modifier_key(Modifiers::CTRL, false, Modifiers::NONE.0),
+            "trailing release must be suppressed from the incoming engine"
+        );
+
+        // Reverse release order: Ctrl down -> Shift down -> Ctrl up -> Shift up.
+        router.engine_tracked_mods = Modifiers(Modifiers::CTRL.0 | Modifiers::SHIFT.0);
+        assert!(!router.observe_modifier_key(Modifiers::CTRL, true, Modifiers::CTRL.0));
+        assert!(!router.observe_modifier_key(
+            Modifiers::SHIFT,
+            true,
+            Modifiers::CTRL.0 | Modifiers::SHIFT.0
+        ));
+        assert!(
+            router.observe_modifier_key(Modifiers::CTRL, false, Modifiers::SHIFT.0),
+            "firing Ctrl release must be suppressed"
+        );
+        assert!(router.take_switch_chord_fired());
+        assert!(
+            router.observe_modifier_key(Modifiers::SHIFT, false, Modifiers::NONE.0),
+            "trailing Shift release must be suppressed from the incoming engine"
+        );
+
+        // A subsequent standalone Shift tap still reaches the engine cleanly.
+        router.engine_tracked_mods = Modifiers::SHIFT;
+        assert!(!router.observe_modifier_key(Modifiers::SHIFT, true, Modifiers::SHIFT.0));
+        assert!(
+            !router.observe_modifier_key(Modifiers::SHIFT, false, Modifiers::NONE.0),
+            "standalone Shift release must still reach the engine"
+        );
+        assert!(!router.take_switch_chord_fired());
     }
 
     #[test]

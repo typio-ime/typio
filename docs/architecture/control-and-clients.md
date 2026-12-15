@@ -209,21 +209,27 @@ model), `events.rs` (subscription worker), `platform_config.rs` (the atomic
 
 ### 3.7 Language as the switch unit
 
-A language is a BCP 47 tag. Activating one retargets the keyboard and voice
-slots together, and a language with no keyboard engine is layout-only: the
-keyboard slot is deactivated and keys pass through raw. The enabled cycle is the
-`languages.enabled` config key when set, otherwise every engine-declared
-language in registration order. Per-language engine choice is plain config
-(`languages.<tag>.keyboard` / `languages.<tag>.voice`), not a verb.
+A language is a BCP 47 tag backed by at least one registered keyboard engine
+([ADR-0068](../adr/0068-retire-layout-only-languages-and-keyboard-none.md)).
+Activating a language activates its resolved keyboard engine and retargets the
+optional voice slot; tags with no registered keyboard engine cannot be
+activated, and `keyboard = "none"` is not supported. When no keyboard engines
+are installed, Typio does not grab the keyboard and leaves all input to native
+system handling. The enabled cycle is the `languages.enabled` config key when
+set (filtered to languages with a registered keyboard engine), otherwise every
+keyboard-engine-declared language in registration order. Per-language engine
+choice is plain config (`languages.<tag>.keyboard` / `languages.<tag>.voice`),
+not a verb.
 
 The default binding is **Ctrl+Shift**, loaded from the
 `shortcuts.switch_language` config default
-(`crates/typio-runtime/src/config_schema.rs`). The key arbiter in
-`crates/typio-daemon/src/keyboard/router.rs` consumes the chord; the tray
-`activate` and scroll actions cycle languages through the same helper, and when
-fewer than two languages are enabled or declared the cycle falls back to
-keyboard-engine cycling so the chord stays useful in single-language
-installations.
+(`crates/typio-runtime/src/config_schema.rs`). Standalone **Shift** is forwarded
+to the active engine (for engine-owned gestures such as Rime's `ascii_mode`
+toggle). The key arbiter in `crates/typio-daemon/src/keyboard/router.rs`
+consumes the switch chord; the tray `activate` and scroll actions cycle
+languages through the same helper, and when fewer than two languages are enabled
+or declared the cycle falls back to keyboard-engine cycling (a natural no-op
+when only one keyboard engine is installed).
 
 ### 3.8 Tray surface rules
 
@@ -250,12 +256,12 @@ the GPU panel stack. The voice dimension uses the SNI **overlay** channel
 (`Tray::set_overlay_icon`); engine brand identity lives in the menu and tooltip,
 never in the base icon.
 
-**Menu.** Languages are the top-level entries. A language with at least one
-declared engine becomes a submenu parent whose children are those engines; a
-layout-only language stays a flat, directly clickable item; engines declaring no
-registered language appear under a trailing orphan section; voice engines form
-their own group. Items use native dbusmenu radio semantics rather than bullet
-characters baked into labels.
+**Menu.** Languages backed by at least one declared keyboard engine are the
+top-level submenu parents whose children are those engines; languages without a
+matching keyboard engine are omitted; engines declaring no registered language
+appear under a trailing orphan section; voice engines form their own group.
+Items use native dbusmenu radio semantics rather than bullet characters baked
+into labels.
 
 **Menu IDs.** IDs are partitioned into 1000-wide sections so ranges cannot
 overlap (`crates/typio-daemon/src/tray_menu_ids.rs`): MISC 1000, LANG 2000,

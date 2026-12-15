@@ -188,8 +188,9 @@ pub struct RegistrySnapshot {
 
 /// Build the full tray menu tree from a registry snapshot.
 ///
-/// Layout: each registered language is a top-level entry — a submenu parent
-/// when at least one engine declares it, else a flat radio leaf. Engines that
+/// Layout: each registered language with at least one matching keyboard engine
+/// is a top-level submenu parent whose children are those engines; languages
+/// without a matching keyboard engine are omitted (ADR-0068). Engines that
 /// declare none of the registered languages appear in a trailing flat
 /// "Engines" section. Voice engines form their own radio group. Restart and
 /// Quit are always present.
@@ -221,40 +222,31 @@ fn append_language_section(
         let is_current = snapshot.active_language.as_deref() == Some(lang.as_str());
 
         let child_match = keyboards.iter().filter(|e| e.declares(lang)).count();
+        if child_match == 0 {
+            continue;
+        }
 
-        let lang_item = if child_match == 0 {
-            // Layout-only language: clicking switches the language slot.
-            TrayMenuItem::new_radio(
-                SECTION_LANG + i as i32,
-                Some(&lang_label),
-                true,
-                is_current,
-                None,
-            )
-        } else {
-            let mut item = TrayMenuItem::new_submenu(
-                SECTION_LANG + i as i32,
-                Some(&lang_label),
-                true,
-                is_current,
-                None,
-            );
-            for (j, engine) in keyboards.iter().enumerate() {
-                if !engine.declares(lang) {
-                    continue;
-                }
-                engine_placed[j] = true;
-                let eng_current = engine_name == Some(engine.name.as_str());
-                item.add_child(TrayMenuItem::new_radio(
-                    engine_in_lang(i, j),
-                    Some(engine.display()),
-                    true,
-                    eng_current,
-                    None,
-                ));
+        let mut lang_item = TrayMenuItem::new_submenu(
+            SECTION_LANG + i as i32,
+            Some(&lang_label),
+            true,
+            is_current,
+            None,
+        );
+        for (j, engine) in keyboards.iter().enumerate() {
+            if !engine.declares(lang) {
+                continue;
             }
-            item
-        };
+            engine_placed[j] = true;
+            let eng_current = engine_name == Some(engine.name.as_str());
+            lang_item.add_child(TrayMenuItem::new_radio(
+                engine_in_lang(i, j),
+                Some(engine.display()),
+                true,
+                eng_current,
+                None,
+            ));
+        }
         root.add_child(lang_item);
         lang_shown += 1;
     }
@@ -444,16 +436,20 @@ mod tests {
     }
 
     #[test]
-    fn layout_only_language_is_flat_radio() {
+    fn language_without_keyboard_engine_is_omitted() {
         let snap = RegistrySnapshot {
             languages: vec!["en".into()],
             keyboards: vec![kbd("basic", "Basic", &[])], // declares no language
             ..Default::default()
         };
         let root = build(&snap, Some("basic"));
-        let en = root.child(0).unwrap();
-        assert!(!en.is_submenu_parent);
-        assert_eq!(en.type_str(), Some("radio"));
+        // The unmatched language is skipped; the untagged engine appears under
+        // the trailing orphan "Engines" section instead.
+        let header = root.child(0).unwrap();
+        assert_eq!(header.label.as_deref(), Some("Engines"));
+        let basic = root.child(1).unwrap();
+        assert_eq!(basic.id, SECTION_ORPHAN);
+        assert_eq!(basic.type_str(), Some("radio"));
     }
 
     #[test]
@@ -479,7 +475,7 @@ mod tests {
     fn script_disambiguation_in_label() {
         let snap = RegistrySnapshot {
             languages: vec!["zh-Hans".into()],
-            keyboards: vec![],
+            keyboards: vec![kbd("rime", "Rime", &["zh-Hans"])],
             ..Default::default()
         };
         let root = build(&snap, None);

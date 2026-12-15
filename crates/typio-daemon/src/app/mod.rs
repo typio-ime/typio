@@ -149,6 +149,12 @@ pub struct App {
     /// (which fires on every keystroke).
     #[cfg(feature = "wayland")]
     last_idle_reap: Option<std::time::Instant>,
+    /// Last active keyboard engine reconciled with the live Wayland
+    /// composition surface. Used so tray/IPC/config-driven keyboard switches
+    /// clear stale preedit/candidates and re-focus the incoming engine without
+    /// double-resetting after synchronous `Ctrl+Shift` switches.
+    #[cfg(feature = "wayland")]
+    active_keyboard_for_composition: Option<String>,
     /// Sender half of the daemon event channel. Cloned into the IPC stop
     /// callback and the tray action handler; every send also writes
     /// `event_waker`.
@@ -239,6 +245,8 @@ impl App {
             config_watcher: None,
             #[cfg(feature = "wayland")]
             last_idle_reap: None,
+            #[cfg(feature = "wayland")]
+            active_keyboard_for_composition: None,
             event_tx,
             event_rx: Some(event_rx),
             event_waker,
@@ -374,7 +382,7 @@ impl App {
         // `active_language` so the tray icon shows the right badge (中 / EN /
         // あ …) instead of the generic `typio-keyboard-symbolic`. Falls back
         // to the first registered keyboard when no languages are declared so
-        // legacy layout-only setups keep working.
+        // untagged engines without declared languages still activate.
         if instance.restore_language().is_err() {
             if let Some(first) = registered_keyboards.first() {
                 if instance
@@ -390,6 +398,12 @@ impl App {
         let active_voice = instance
             .registry_rust()
             .and_then(|registry| registry.active_voice_name().map(str::to_string));
+        #[cfg(feature = "wayland")]
+        {
+            self.active_keyboard_for_composition = instance
+                .registry_rust()
+                .and_then(|registry| registry.active_keyboard_name().map(str::to_string));
+        }
         tracing::info!(
             target: "typio.startup",
             keyboards = %format_engine_list(&registered_keyboards),
@@ -737,6 +751,24 @@ impl App {
             Some(instance) => instance.clone(),
             None => return,
         };
+        #[cfg(feature = "wayland")]
+        {
+            let current_keyboard = instance
+                .borrow()
+                .registry_rust()
+                .and_then(|registry| registry.active_keyboard_name().map(str::to_string));
+            if current_keyboard != self.active_keyboard_for_composition {
+                self.active_keyboard_for_composition = current_keyboard;
+                if let (Some(frontend), Some(router)) =
+                    (self.frontend.as_mut(), self.router.as_mut())
+                {
+                    input_driver::reset_composition_after_keyboard_switch(
+                        frontend.state_mut(),
+                        router,
+                    );
+                }
+            }
+        }
         if let Some(ref mut controller) = self.state_controller {
             controller.sync();
             #[cfg(feature = "systray")]
@@ -1006,6 +1038,8 @@ mod tests {
             config_watcher: None,
             #[cfg(feature = "wayland")]
             last_idle_reap: None,
+            #[cfg(feature = "wayland")]
+            active_keyboard_for_composition: None,
             event_tx: tx,
             event_rx: Some(rx),
             event_waker,

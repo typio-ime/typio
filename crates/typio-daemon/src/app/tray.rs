@@ -203,22 +203,38 @@ pub(super) fn set_active_keyboard(instance: &SharedInstance, name: &str) -> Resu
     }
 }
 
+/// Snapshot the active language and keyboard engine for change detection.
+fn active_keyboard_state(instance: &SharedInstance) -> (Option<String>, Option<String>) {
+    let inst = instance.borrow();
+    let Some(reg) = inst.registry_rust() else {
+        return (None, None);
+    };
+    (
+        reg.active_language().map(str::to_string),
+        reg.active_keyboard_name().map(str::to_string),
+    )
+}
+
 /// Cycle to the next registered keyboard engine, called when the user
-/// presses the Ctrl+Shift engine-switch chord. Wraps from last back to
-/// first; if only one keyboard is registered, the call is a no-op.
-pub(super) fn cycle_active_keyboard(instance: &SharedInstance) {
+/// presses the Ctrl+Shift switch chord. Wraps from last back to first;
+/// returns `true` iff the active language or keyboard engine changed.
+pub(super) fn cycle_active_keyboard(instance: &SharedInstance) -> bool {
+    let before = active_keyboard_state(instance);
     if let Some(mut registry) = instance.borrow_mut().registry_rust_mut() {
         let _ = registry.switch_keyboard(typio_runtime::core::registry::SwitchDirection::Next);
     }
+    active_keyboard_state(instance) != before
 }
 
-/// Cycle to the next enabled language, called when the user presses the
+/// Cycle to the next enabled language, called when the user releases the
 /// Ctrl+Shift switch chord. The language cycle reuses the engine last used
 /// for the target language (typio-runtime's per-language memory). When fewer than
 /// two languages are enabled/declared there is nothing to cycle, so this
 /// falls back to [`cycle_active_keyboard`] — keeping the chord useful in
-/// single-language, multi-engine setups.
-pub(super) fn cycle_active_language(instance: &SharedInstance) {
+/// single-language, multi-engine setups. Returns `true` iff the active
+/// language or keyboard engine changed.
+pub(super) fn cycle_active_language(instance: &SharedInstance) -> bool {
+    let before = active_keyboard_state(instance);
     let result = {
         instance
             .borrow_mut()
@@ -227,10 +243,11 @@ pub(super) fn cycle_active_language(instance: &SharedInstance) {
     match result {
         Ok(()) => {
             tracing::debug!(target: "typio.tray", "active language cycled");
+            active_keyboard_state(instance) != before
         }
         _ => {
             // No cycleable language (none or single): cycle engines instead.
-            cycle_active_keyboard(instance);
+            cycle_active_keyboard(instance)
         }
     }
 }
