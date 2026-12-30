@@ -44,7 +44,9 @@ Facts are consumed, not stored, per the focus controller model: each reactor ste
 
 ### `activate` / `deactivate`
 
-Record the pending focus fact (active or not) for the current session, creating the session if none exists. An activation additionally records that an activation was seen in the current commit batch and hides any stale positioned indicator from the prior activation. Neither handler makes a transition decision; that happens at protocol commit time. The recorded activation fact is what lets the commit step tell a genuine (re)activation apart from a plain text-state update; see [ADR-0018](../adr/0018-focus-transition-classification.md).
+Each activation or deactivation records the latest focus level and a boundary
+for the next controller observation. Activation starts a fresh pending
+editing snapshot. Key events retain their order across either change.
 
 ### `surrounding_text`, `text_change_cause`, `content_type`
 
@@ -52,21 +54,15 @@ Record client editing-context facts (buffered during the commit batch). These ar
 
 ### `done`
 
-The compositor's double-buffer commit point, and where focus facts become lifecycle actions.
+Each completed batch advances the serial and commits the pending editing
+snapshot. If an active session became inactive, Typio records that the
+session ended unless it already processed the focus loss.
 
-**Why double-buffering?** The input-method protocol sends a batch of events (`activate`, `deactivate`, `surrounding_text`, `content_type`, …) followed by a single commit event. Events in the batch are provisional — they record *facts* into a pending buffer, but no action is taken until that commit applies the batch atomically. This is the same pattern as a surface commit: stage changes, then apply them all at once.
-
-**Why not react per-event?** Two scenarios demonstrate the problem:
-
-1. **Cancelled activation.** A UI flicker can produce `activate` → `deactivate` within one batch. Per-event handling would build the keyboard grab, focus the engine, show the indicator — then immediately tear it all down. With commit-time reduction, the two facts cancel out: the session was inactive and is still inactive, so the transition is a no-op and no work is done.
-
-2. **Reactivation.** Clicking from one text field to another inside the same window produces `activate` while already active (no intervening `deactivate`). Per-event handling would build a new grab on `activate`, destroying the existing one mid-composition. With commit-time reduction, the batch is recognised as a reactivation: the grab and composition are preserved, old-field key/repeat state is fenced, and the Panel is re-anchored and re-presented.
-
-**Steps at the commit boundary:**
-
-1. **Serial increment.** The daemon advances its serial, the count of protocol commits it has received; that value is the commit serial for every subsequent protocol request.
-2. **Apply facts.** The buffered surrounding-text, content-type, text-change-cause, and activation facts become current atomically.
-3. **Classify the state change.** The focus facts are reduced to a desired state with edge-triggered focus-in, focus-out, and reactivation flags, which the per-iteration pipeline consumes as a diff of effects. Diff converges every iteration, so a no-op tick that still finds a non-routable grab recovers naturally on the next pass; there is no separate reconciler. See [ADR-0018](../adr/0018-focus-transition-classification.md) and [ADR-0003](../adr/0003-session-controller-reduce-diff.md).
+The focus controller consumes changes once per event-loop iteration. A
+completed deactivation followed by activation can therefore reach it in
+one step. In that case the daemon clears the old composition and focuses
+the new field without rebuilding the grab. Subsequent text-only batches
+cannot erase this boundary. See [ADR-0070](../adr/0070-composition-ownership-at-field-handoff.md).
 
 ### `unavailable`
 
@@ -141,9 +137,11 @@ for process isolation, ownership, and poisoned-channel recovery.
 
 ## Re-activate while focused: re-anchor, keep the grab
 
-A subtle protocol behaviour: the compositor may send an activation while the daemon is still focused (e.g. the user clicked from one text field to another inside the same window). Treating this as a full deactivate-then-activate cycle would tear down the grab, lose the preedit round-trip, and interrupt typing.
-
-The recorded activation fact makes this case explicit without that cost. When a commit batch carried an activation while the previous tick was already focused, the reduction emits a reactivation edge. The keyboard grab and the engine's input context are **left intact** because they belong to the input method, not the field. Transient key ownership does belong to the old field, so the daemon synthesizes releases for forwarded keys and stops the repeat timer. It then resets the Panel anchor, invalidates the submitted-frame cache, and re-presents a non-empty candidate snapshot even when its sequence number did not change. A commit with no activation in the batch keeps focus state untouched, so plain text-state updates during composition never disturb the grab. See [ADR-0018](../adr/0018-focus-transition-classification.md).
+A compositor can repeat activation without ending the active session.
+Typio retains the composition, releases forwarded keys and stops repeat.
+It refreshes the Panel anchor and re-presents candidates even when their
+sequence number has stayed the same. A plain editing update leaves focus
+unchanged.
 
 ## Resume and silent grab loss
 

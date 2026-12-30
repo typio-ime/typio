@@ -26,7 +26,9 @@ The subsystem boundary stops before the engine and before the renderer:
 - **Lifecycle state is derived, not stored.** The focus path keeps raw input facts plus live resource handles and recomputes what the resources should be on every reactor step.
 - **Text commits are transactions.** Compositor-facing text payloads leave through one entry point; non-text lifecycle commits use a separate, narrower one.
 
-Editing state survives a soft pause. A normal `deactivate` keeps the grab object alive and keeps the router-owned input context, so a quick field-to-field move does not reset the engine or re-compile the keymap.
+The grab and router-owned context survive a soft pause. A completed
+deactivation ends the old composition even when the next field can reuse
+the same grab, keymap and engine process.
 
 ## 2. Invariants & Non-Negotiable Rules
 
@@ -39,7 +41,7 @@ Editing state survives a soft pause. A normal `deactivate` keeps the grab object
 - **`[INV-SESSION-07]` One keyboard epoch fence.** Every queued key carries the platform keyboard epoch, advanced at activation, deactivation, keymap replacement, and grab teardown. Old presses never enter a new field; old releases may only pair existing virtual-keyboard presses. Events from a destroyed grab proxy are ignored. Router press ownership is cleared at boundaries.
 - **`[INV-SESSION-08]` One ordered keyboard stream and one forwarding ledger.** `KeyboardInput` preserves keys, modifier samples, and boundaries in arrival order for active and inactive sessions. `InputMethodState::forwarded_keys` alone records virtual-keyboard presses. Boundaries release every remaining forwarded key; orphan and duplicate releases are suppressed. No callback forwards modifiers ahead of queued keys.
 - **`[INV-SESSION-09]` Preedit coalescing is bounded and latest-wins.** Pure preedit is staged with a 2 ms quiet deadline and a fixed 4 ms hard deadline from the first update in the burst; later updates replace the payload and renew only the quiet deadline; real commit text bypasses both deadlines and flushes immediately.
-- **`[INV-SESSION-10]` Focus level and boundary observation have separate lifetimes.** `im_is_active` gives the final focus level; `im_focus_changed` remains set until `take_facts()`. `done` advances text state and serial only. Multiple `done` events cannot erase a handoff, and observing a boundary before `done` cannot replay it later.
+- **`[INV-SESSION-10]` Focus level and boundary observation have separate lifetimes.** `im_is_active` gives the final level. `take_facts()` consumes one `FocusBoundary`. A completed deactivation takes precedence over later activation until observation. Text-only updates can neither erase nor replay it. See [ADR-0070](../adr/0070-composition-ownership-at-field-handoff.md).
 - **`[INV-SESSION-11]` Routing follows the engine result, not the key class.** The host forwards a key to the application only when the engine returns `NOT_HANDLED`; a `HANDLED` result consumes the key even when it is Shift, Control, Alt, or Super, so an engine can implement modifier semantics without leaking duplicate events.
 - **`[INV-SESSION-12]` Every staged deadline is folded into the poll timeout.** The preedit coalescer deadline and the Wayland response deadlines tracked by `wayland_pending` (commit to `done`, grab to keymap, probe to rectangle) each contribute their earliest remaining time through `PollTimeout`, so no periodic tick is needed to make progress.
 - **`[INV-SESSION-13]` State transitions are testable without a display server.** `InputMethodState::new_headless()` and `InputMethodFrontend::new_headless()` must keep state accessors, composition projection, focus facts, and pending-key queues fully operational, and protocol emitters must no-op in headless mode.
@@ -79,21 +81,22 @@ apply(effects)                            effectful, fixed order
 | inactive with a boundary or a previously wanted grab | `SoftPause` |
 | otherwise | `None` |
 
-The final level determines the target, so activate/deactivate in either order
-converges correctly. A boundary observed while both previous and final targets
-are `Yes` produces `reactivate`; it retains the grab and composition while
-resetting gesture ownership and refreshing the panel anchor.
+The final level determines the grab. If both targets are `Yes`, a repeated
+activation preserves composition and re-anchors the panel. When a completed
+deactivation separates the activations, discard composition, send focus-out,
+then focus-in. Keep the grab. Skip the old field's clear-preedit and commit
+because the compositor already addresses the new field.
 
 ### 3.3 Protocol facts and the `done` boundary
 
-Activation and deactivation update the active level, latch `im_focus_changed`,
-advance the keyboard epoch, and append an ordered keyboard boundary. Editing
-context remains buffered until `done`.
-
-`done` advances `serial`, marks initialization complete, and commits the buffered
-editing state. It never clears or reintroduces a focus edge. `take_facts()` alone
-consumes the observed edge. This replaces the per-`done` activation classifier
-from ADR-0018; see [ADR-0052](../adr/0052-ordered-keyboard-ownership.md).
+Activation and deactivation update the active level, record a boundary,
+advance the keyboard epoch and append an ordered keyboard event.
+Each `done` advances the serial and commits the editing snapshot.
+An active-to-inactive commit promotes an unobserved boundary to
+`SessionEnded`. Subsequent batches preserve it. If the previous focus loss
+was already observed, the commit leaves the boundary empty.
+Only `take_facts()` consumes the boundary. This extends
+[ADR-0052](../adr/0052-ordered-keyboard-ownership.md).
 
 ### 3.4 Grab resource and keys
 
@@ -145,7 +148,7 @@ Honoured:
 Not fully expressed by the current code:
 
 - `session_glue::observe` hard-codes `connection_alive: true`; connection death is handled in the event loop (which exits on a disconnected Wayland socket) rather than by an observed axis feeding `reduce`.
-- The boundary bit is an unconsumed event fact, cleared on observation. It is independent of text-state batches (ADR-0052).
+- The focus boundary remains recorded until observation (ADR-0052, ADR-0070).
 - The status surface still declares a `lifecycle_phase` string field in `RuntimeState` (`crates/typio-daemon/src/service.rs`), which `daemon.status` would expose if a runtime-state provider were wired; the daemon's own backend returns no snapshot (`crates/typio-daemon/src/ipc_bus.rs`), and no focus-path code writes a phase into it.
 - `docs/explanation/modifier-key-consumption.md` states that the host forwards a key for `NOT_HANDLED` **or** `PASS_THROUGH`, while `TypioInputContext::process_key` reports consumption for any result other than `NOT_HANDLED` (`crates/typio-runtime/src/input_context.rs`). Under the code, a `PASS_THROUGH` result today is treated as consumed.
 

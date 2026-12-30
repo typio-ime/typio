@@ -11,6 +11,6 @@ pub mod protocols;
 pub mod text_raster;
 
 pub use typio_host_types::{
-    FontFamilyClass, HostSelectionFlags, InputFacts, Modifiers, PanelFontConfig, panel_coordinator,
-    panel_present_gate, panel_scheduler, wayland_pending,
+    FocusBoundary, FontFamilyClass, HostSelectionFlags, InputFacts, Modifiers, PanelFontConfig,
+    panel_coordinator, panel_present_gate, panel_scheduler, wayland_pending,
 };

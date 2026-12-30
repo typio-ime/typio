@@ -144,14 +144,11 @@ appears in the right place even when out-of-band indicator UI does
 not. A successful first present retroactively marks the anchor
 trustworthy for any subsequent positioned UI in the same activation.
 
-Reactivation (clicking between two text fields in the same window)
-refreshes the anchor generation and invalidates the last-presented candidate
-snapshot. The host re-sends the probe and re-presents non-empty candidates
-even when their contents and sequence number did not change. This is required
-because the compositor may unmap the popup during the focus handoff without
-changing any host-side presentation state. The Candidate Zone therefore uses
-fresh placement instead of silently retaining the previous field's cached
-position or remaining absent until another composition update.
+A repeated activation in a live session refreshes the anchor and invalidates
+the last-presented snapshot. The compositor may have unmapped the popup,
+so the host re-presents candidates even if their contents are unchanged.
+A completed deactivation instead discards the old candidates before another
+editor can display them.
 
 ## What the User Sees During Stalls
 

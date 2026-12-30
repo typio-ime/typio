@@ -9,13 +9,23 @@ pub mod panel_scheduler;
 pub mod shortcuts;
 pub mod wayland_pending;
 
+/// Strongest focus boundary since the controller last observed this input method.
+/// Later events can update the active level without undoing a session end.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FocusBoundary {
+    #[default]
+    None,
+    /// At least one activate or deactivate event was received.
+    Observed,
+    /// An active session committed an inactive state in a completed batch.
+    SessionEnded,
+}
+
 /// Pure input facts recorded from platform events and consumed by the focus
 /// controller.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InputFacts {
-    /// At least one activation boundary occurred since the last observation.
-    /// Text-only `done` events never clear this edge.
-    pub im_focus_changed: bool,
+    pub focus_boundary: FocusBoundary,
     pub im_done_serial: u32,
     pub im_is_active: bool,
     pub connection_alive: bool,
