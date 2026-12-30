@@ -104,9 +104,11 @@ jobs:
         uses: ./.github/actions/build-optics
         with:
           ref: ${{ env.OPTICS_PINNED_REF }}
-          extra-packages: valgrind
+          extra-packages: valgrind fonts-dejavu-core
 
       - name: Valgrind (icon_badge / panel / text_raster)
+        env:
+          FONTCONFIG_FILE: ${{ github.workspace }}/tools/valgrind-fonts.conf
         run: |
           set -euo pipefail
           # Resolve the exact test executables Cargo built instead of guessing
@@ -116,11 +118,8 @@ jobs:
               | jq -r 'select(.reason == "compiler-artifact" and .executable != null) | .executable'
           }
           bins=("$(test_bin typio-daemon)" "$(test_bin typio-host-platform)")
-          # fontconfig's process-lifetime pattern cache is an upstream leak
-          # (same suppression rationale as optics' lsan.supp) — not ours.
-          # Run the FFI-heavy suites under full leak checking; a definite
-          # leak in gfx/text lifecycle handling, or a failing test, fails the
-          # gate.
+          # Keep real font discovery without host-specific XML rules.
+          # Fail on every definite leak, without project suppressions.
           failed=0
           for bin in "${bins[@]}"; do
             test -x "$bin"
@@ -129,7 +128,6 @@ jobs:
               status=0
               valgrind --leak-check=full --show-leak-kinds=definite \
                 --errors-for-leak-kinds=definite --error-exitcode=9 \
-                --suppressions=tools/valgrind-leak-gate.supp \
                 "$bin" "$t" >"$log" 2>&1 || status=$?
               grep -E "definitely lost|ERROR SUMMARY|test result" "$log" || true
               if [ "$status" -ne 0 ]; then

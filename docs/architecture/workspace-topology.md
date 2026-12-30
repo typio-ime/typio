@@ -182,7 +182,7 @@ newer run starts for the same ref.
 | Cargo build & test | `cargo build --workspace`; `cargo test --workspace`; `typio` and `typio-settings` carry no Optics `NEEDED` entry and no `RPATH`/`RUNPATH` |
 | Documentation governance | `tools/check-docs.sh` |
 | RustSec audit | `cargo audit` over the locked dependency graph |
-| Valgrind leak gate (FFI render paths) | Builds the daemon and host-platform test binaries, then runs Valgrind with definite-leak detection over the `icon_badge`, `text_raster`, and `panel::` test filters, using `tools/valgrind-leak-gate.supp`; a definite leak or a failing test fails the job |
+| Valgrind leak gate (FFI render paths) | Builds the daemon and host-platform test binaries, then runs Valgrind with definite-leak detection over the `icon_badge`, `text_raster`, and `panel::` test filters, using real fonts via `tools/valgrind-fonts.conf` without project suppressions; a definite leak or a failing test fails the job |
 
 The three jobs that link Optics share the composite action
 `.github/actions/build-optics`. It provisions the native toolchain Optics
