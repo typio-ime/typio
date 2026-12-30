@@ -64,7 +64,7 @@ runs:
       run: |
         set -euo pipefail
         dest="$GITHUB_WORKSPACE/../optics"
-        git clone --filter=blob:none https://github.com/ming2k/optics.git "$dest"
+        git clone --filter=blob:none https://github.com/formastack/optics.git "$dest"
         git -C "$dest" checkout --detach "$OPTICS_REF"
 
     - name: Build Optics

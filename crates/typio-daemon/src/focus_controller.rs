@@ -17,7 +17,7 @@
 //!
 //! See `docs/explanation/focus-controller.md` and ADR-0003.
 
-use typio_host_types::InputFacts;
+use typio_host_types::{FocusBoundary, InputFacts};
 
 // ── Desired state ────────────────────────────────────────────────────────
 
@@ -53,12 +53,10 @@ impl GrabWant {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DesiredState {
     pub grab: GrabWant,
-    /// YES edge: was not YES before, is YES now. Triggers engine `focus_in`.
+    /// A completed field handoff raises both edges. Apply focus out first.
     pub focus_in: bool,
-    /// YES→non-YES edge: was YES, is not YES now. Triggers engine `focus_out`.
     pub focus_out: bool,
-    /// YES→YES with an observed focus boundary: retain the grab and
-    /// composition, reset gesture ownership, and re-anchor the panel.
+    /// Repeated activation of a live session preserves its composition.
     pub reactivate: bool,
 }
 
@@ -132,16 +130,19 @@ pub fn reduce(facts: &InputFacts, prev: &DesiredState) -> DesiredState {
         GrabWant::None
     } else if facts.im_is_active {
         GrabWant::Yes
-    } else if facts.im_focus_changed || prev.grab != GrabWant::None {
+    } else if facts.focus_boundary != FocusBoundary::None || prev.grab != GrabWant::None {
         GrabWant::SoftPause
     } else {
         GrabWant::None
     };
+    let ended = facts.focus_boundary == FocusBoundary::SessionEnded;
+    let active = grab == GrabWant::Yes;
+    let was_active = prev.grab == GrabWant::Yes;
     DesiredState {
         grab,
-        focus_in: grab == GrabWant::Yes && prev.grab != GrabWant::Yes,
-        focus_out: grab != GrabWant::Yes && prev.grab == GrabWant::Yes,
-        reactivate: grab == GrabWant::Yes && prev.grab == GrabWant::Yes && facts.im_focus_changed,
+        focus_in: active && (!was_active || ended),
+        focus_out: was_active && (!active || ended),
+        reactivate: active && was_active && facts.focus_boundary == FocusBoundary::Observed,
     }
 }
 
@@ -179,12 +180,13 @@ pub fn diff(desired: &DesiredState, actual: &ActualState) -> EffectSet {
     // if desired is not YES but the input context is still marked focused.
     if desired.focus_out || (desired.grab != GrabWant::Yes && actual.ic_focused) {
         e.send_focus_out = true;
-        // Leaving an active field abandons any in-flight composition. Discard
-        // it engine-side and blank the compositor preedit so a half-typed
-        // attempt cannot leak into the next field on its focus_in.
         e.discard_composition = true;
-        e.clear_preedit = true;
-        e.commit = true;
+        // During a handoff the compositor already targets the next field.
+        // Do not send the previous field's cleanup to its new owner.
+        if !e.send_focus_in {
+            e.clear_preedit = true;
+            e.commit = true;
+        }
     }
 
     // Reactivate: re-anchor the panel to the new caret. The grab and the
@@ -214,7 +216,7 @@ mod tests {
     fn reduce_connection_dead_forces_none() {
         let facts = InputFacts {
             connection_alive: false,
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: true,
             ..Default::default()
         };
@@ -241,7 +243,7 @@ mod tests {
     #[test]
     fn reduce_deactivate_to_soft_pause() {
         let facts = InputFacts {
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             ..alive()
         };
         let prev = DesiredState {
@@ -254,7 +256,7 @@ mod tests {
     #[test]
     fn reduce_boundary_ending_inactive_does_not_reactivate() {
         let facts = InputFacts {
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: false,
             ..alive()
         };
@@ -269,10 +271,42 @@ mod tests {
     }
 
     #[test]
-    fn reduce_batch_with_activate_and_deactivate_stays_yes() {
+    fn committed_handoff_discards_composition_and_keeps_the_grab() {
+        let facts = InputFacts {
+            focus_boundary: FocusBoundary::SessionEnded,
+            im_is_active: true,
+            ..alive()
+        };
+        let prev = DesiredState {
+            grab: GrabWant::Yes,
+            ..Default::default()
+        };
+        let actual = ActualState {
+            connection_alive: true,
+            ic_focused: true,
+            grab: GrabResourceState::Ready,
+        };
+        let effects = diff(&reduce(&facts, &prev), &actual);
+        assert!(effects.send_focus_out && effects.send_focus_in);
+        assert!(effects.discard_composition);
+        assert!(!effects.clear_preedit && !effects.commit);
+        assert!(!effects.reactivate && !effects.destroy_grab && !effects.create_grab);
+
+        // Losing the engine during a handoff still requires teardown.
+        let no_engine = InputFacts {
+            engine_present: false,
+            ..facts
+        };
+        let effects = diff(&reduce(&no_engine, &prev), &actual);
+        assert!(effects.destroy_grab && effects.send_focus_out && effects.discard_composition);
+        assert!(!effects.send_focus_in && !effects.reactivate);
+    }
+
+    #[test]
+    fn activation_without_committed_deactivation_preserves_composition() {
         let facts = InputFacts {
             engine_present: true,
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: true,
             ..alive()
         };
@@ -284,12 +318,13 @@ mod tests {
         assert_eq!(d.grab, GrabWant::Yes);
         assert!(!d.focus_out);
         assert!(d.reactivate);
+        assert!(!diff(&d, &ActualState::default()).discard_composition);
     }
 
     #[test]
     fn reduce_activate_to_yes() {
         let facts = InputFacts {
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: true,
             engine_present: true,
             ..alive()
@@ -317,7 +352,7 @@ mod tests {
     #[test]
     fn reduce_activate_without_engine_stays_none() {
         let facts = InputFacts {
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: true,
             engine_present: false,
             ..alive()
@@ -356,7 +391,7 @@ mod tests {
     fn reduce_hard_boundary_overrides_deactivate() {
         let facts = InputFacts {
             suspend_gap_detected: true,
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             ..alive()
         };
         let prev = DesiredState {
@@ -371,7 +406,7 @@ mod tests {
     #[test]
     fn reduce_none_to_yes_triggers_focus_in() {
         let facts = InputFacts {
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: true,
             engine_present: true,
             ..alive()
@@ -384,7 +419,7 @@ mod tests {
     #[test]
     fn reduce_yes_to_none_triggers_focus_out() {
         let facts = InputFacts {
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             ..alive()
         };
         let prev = DesiredState {
@@ -399,7 +434,7 @@ mod tests {
     #[test]
     fn reduce_soft_pause_to_yes_triggers_focus_in() {
         let facts = InputFacts {
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: true,
             engine_present: true,
             ..alive()
@@ -431,7 +466,7 @@ mod tests {
     #[test]
     fn reduce_reactivate_no_edge() {
         let facts = InputFacts {
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: true,
             engine_present: true,
             ..alive()
@@ -688,7 +723,7 @@ mod tests {
     fn reduce_reactivate_when_boundary_seen_in_stable_yes() {
         let facts = InputFacts {
             connection_alive: true,
-            im_focus_changed: true,
+            focus_boundary: FocusBoundary::Observed,
             im_is_active: true,
             engine_present: true,
             ..Default::default()
@@ -707,7 +742,7 @@ mod tests {
     fn reduce_text_update_after_consumed_boundary_does_not_reactivate() {
         let facts = InputFacts {
             connection_alive: true,
-            im_focus_changed: false,
+            focus_boundary: FocusBoundary::None,
             im_is_active: true,
             engine_present: true,
             ..Default::default()

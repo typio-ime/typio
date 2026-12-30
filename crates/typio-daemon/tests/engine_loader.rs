@@ -1,142 +1,83 @@
-//! Integration test: feed the Rust engine_loader a copy of every real
-//! `typio-engine-*.toml` shipped by the sibling engine repos, and verify
-//! each parses, validates, and registers successfully into typio-runtime's
-//! native `EngineRegistry`.
-//!
-//! This is the smoke test that catches drift between the manifest format
-//! engines actually ship and the Rust port's understanding of it. If an
-//! engine starts shipping a manifest that the Rust loader rejects (new
-//! field, different value type, etc.), this test fails before the daemon
-//! loader is retired.
-//!
-//! # Native engine binaries
-//!
-//! `all_real_manifests_register_into_typio_runtime` spawns each engine, so it
-//! needs the engine's own native dependencies to be loadable. A voice engine
-//! links sherpa-onnx, which in turn needs the protobuf runtime it was built
-//! against; on a machine with a mismatched protobuf the process dies before the
-//! handshake and this test reports a transport error. That is an environment
-//! fault, not a manifest fault — the other two tests isolate the manifest
-//! contract and run everywhere.
+//! Exercise the manifest shipped with the protocol example on every checkout.
+//! Include any sibling engine manifests in the same checks. Registration
+//! probes a worker's schema when its executable is available.
 
 use std::fs;
 use std::path::PathBuf;
 
 use typio_daemon::engine_loader::{EngineLoader, LoadError, SkipReason};
 
-/// Real manifests shipped by sibling engine repos in this workspace.
-/// Each entry is `(engine_dir, manifest_filename)`.
-const REAL_MANIFESTS: &[(&str, &str)] = &[
-    ("typio-engine-compose", "typio-engine-compose.toml"),
-    ("typio-engine-mozc", "typio-engine-mozc.toml"),
-    ("typio-engine-rime", "typio-engine-rime.toml"),
-    ("typio-engine-sherpa", "typio-engine-sherpa.toml"),
-];
-
-fn resolve_manifest_path(engine_dir: &str, manifest_name: &str) -> Option<PathBuf> {
-    let root = engine_workspace_root().join(engine_dir);
-    let in_build = root.join("build").join(manifest_name);
-    if in_build.exists() {
-        return Some(in_build);
+fn real_manifests() -> Vec<PathBuf> {
+    let here = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = vec![here.join("../typio-engine-protocol/examples/typio-engine-hello.toml")];
+    let engines = here.join("../../../engines");
+    for name in ["compose", "mozc", "rime", "sherpa"] {
+        let dir = engines.join(format!("typio-engine-{name}"));
+        let file = format!("typio-engine-{name}.toml");
+        // Prefer a generated manifest over its source, as in a packaged build.
+        if let Some(path) = [dir.join("build").join(&file), dir.join(file)]
+            .into_iter()
+            .find(|path| path.try_exists().expect("cannot inspect engine manifest"))
+        {
+            paths.push(path);
+        }
     }
-    let in_root = root.join(manifest_name);
-    if in_root.exists() {
-        return Some(in_root);
-    }
-    None
-}
-
-fn engine_workspace_root() -> PathBuf {
-    // CARGO_MANIFEST_DIR = .../typio/crates/typio-daemon
-    // engine sibling checkouts live beside the main repo:
-    // typio-ime/engines/typio-engine-*.
-    let manifest_dir = env!("CARGO_MANIFEST_DIR");
-    PathBuf::from(manifest_dir)
-        .join("../../../engines")
-        .canonicalize()
-        .expect("engine workspace root should canonicalise")
+    paths
 }
 
 #[test]
 fn all_real_manifests_parse_and_validate() {
-    let mut checked = 0;
-    for (engine_dir, manifest_name) in REAL_MANIFESTS {
-        let Some(path) = resolve_manifest_path(engine_dir, manifest_name) else {
-            eprintln!("skipping {engine_dir}: manifest {manifest_name} not present",);
-            continue;
-        };
+    for path in real_manifests() {
+        let manifest_name = path.display();
         let m = typio_daemon::engine_loader::manifest::EngineManifest::read_from(&path)
             .unwrap_or_else(|e| panic!("failed to parse real manifest {}: {e}", path.display()));
         assert!(
             m.has_required_fields(),
-            "{manifest_name} from {engine_dir} is missing required fields"
+            "{manifest_name} is missing required fields"
         );
         assert_eq!(
             m.protocol, "typio-engine-protocol",
-            "{manifest_name} from {engine_dir} declares unexpected protocol"
+            "{manifest_name} declares unexpected protocol"
         );
         assert!(
             matches!(m.engine_type.as_str(), "keyboard" | "voice"),
-            "{manifest_name} from {engine_dir} declares invalid type {:?}",
+            "{manifest_name} declares invalid type {:?}",
             m.engine_type
         );
         assert!(
             !m.effective_languages().is_empty(),
-            "{manifest_name} from {engine_dir} declares no languages"
+            "{manifest_name} declares no languages"
         );
-        checked += 1;
     }
-    assert!(
-        checked > 0,
-        "no engine build artifacts found — build at least one engine \
-         (e.g. `cargo build --release` in typio-engine-compose/) before \
-         running this test"
-    );
 }
 
 #[test]
 fn all_real_manifests_register_into_typio_runtime() {
-    let mut loader = EngineLoader::new();
-    // Enable voice capabilities so voice engine manifests (e.g. sherpa-onnx)
-    // are accepted during registration.
-    loader.set_capabilities(typio_daemon::engine_loader::Capabilities::default().with_voice());
-
+    let mut loader = EngineLoader::with_voice();
     let mut registry = typio_runtime::core::registry::EngineRegistry::new();
-
-    for (engine_dir, manifest_name) in REAL_MANIFESTS {
-        let Some(path) = resolve_manifest_path(engine_dir, manifest_name) else {
-            eprintln!("skipping {engine_dir}: manifest {manifest_name} not present",);
-            continue;
-        };
-        loader
+    for path in real_manifests() {
+        let engine = loader
             .load_single(&mut registry, &path)
-            .unwrap_or_else(|e| panic!("{engine_dir}: load_single failed: {e}"));
+            .unwrap_or_else(|e| panic!("{}: load_single failed: {e}", path.display()));
+        assert!(registry.find_index(&engine.name).is_some());
     }
-
-    let keyboards = registry.list_keyboards();
-    let voices = registry.list_voices();
-    assert!(
-        !keyboards.is_empty() || !voices.is_empty(),
-        "expected at least one engine to register; keyboards={keyboards:?} voices={voices:?}"
-    );
+    assert!(registry.list_keyboards().contains(&"hello"));
 }
 
 #[test]
 fn duplicate_registration_of_same_engine_is_skipped_not_failed() {
-    let manifest = REAL_MANIFESTS
-        .iter()
-        .find_map(|(dir, name)| resolve_manifest_path(dir, name))
-        .expect("at least one engine build artifact must exist for this test");
-
     let mut loader = EngineLoader::with_voice();
     let mut registry = typio_runtime::core::registry::EngineRegistry::new();
-    loader
-        .load_single(&mut registry, &manifest)
-        .expect("first load");
-
-    match loader.load_single(&mut registry, &manifest) {
-        Err(LoadError::Skipped(SkipReason::AlreadyRegistered(_))) => (),
-        other => panic!("expected AlreadyRegistered skip, got {other:?}"),
+    for manifest in real_manifests() {
+        let engine = loader
+            .load_single(&mut registry, &manifest)
+            .expect("first load");
+        match loader.load_single(&mut registry, &manifest) {
+            Err(LoadError::Skipped(SkipReason::AlreadyRegistered(name))) => {
+                assert_eq!(name, engine.name);
+            }
+            other => panic!("expected AlreadyRegistered skip, got {other:?}"),
+        }
     }
 }
 

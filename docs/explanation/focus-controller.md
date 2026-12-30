@@ -36,9 +36,9 @@ A fact is a recorded event with exactly one source. Facts are never interpreted 
 
 | Fact | Source |
 |------|--------|
-| Activation observed | the input-method activation event handler |
-| Deactivation observed | the input-method deactivation event handler |
-| The commit batch carried an activation | classification of the double-buffer commit batch (distinguishes reactivation from a plain text-state update) |
+| Current focus level | most recent activation or deactivation |
+| Focus boundary | an activation or deactivation since the last observation |
+| Session ended | a completed batch changed an active session to inactive before observation |
 | Protocol serial of the commit point | the compositor's double-buffer commit event |
 | Connection alive | absence of a hangup on the Wayland socket |
 | Suspend gap detected | the system resume detector (logind sleep notification or boottime-gap heuristic) |
@@ -63,23 +63,18 @@ soft pause. When several focus events arrive together, their final state wins.
 while retaining the grab and keymap for reuse. Gesture ownership resets; the
 next field starts a new gesture with the current modifier sample.
 
-**Focus edge detection:**
+**Focus changes.** Entering an active field triggers focus-in. Leaving triggers
+focus-out and discards unfinished composition. If the compositor completes
+deactivation and then activates a new field before the next observation,
+perform both effects in order, focus-out first. The grab remains ready.
 
-- focus-in when the wanted grab becomes "grab" and the previous tick's was not
-- focus-out when the wanted grab stops being "grab" and the previous tick's was
+**Reactivation.** A repeated activation without a completed session end
+preserves the grab and composition. The daemon releases forwarded keys,
+stops repeat, refreshes the panel anchor and re-presents active candidates.
+Text-only updates cannot erase or replay a boundary.
 
-The edge detection prevents repeated focus-in and focus-out calls while the
-state is stable across multiple ticks.
-
-**Reactivate.** A focus boundary observed while the session remains active
-sets the reactivate edge. The boundary remains recorded until the controller
-observes it; ordinary text-state updates cannot erase it. A boundary that has
-already been observed cannot fire again when a text-state batch completes. The grab and the
-in-flight composition are preserved. Transient key ownership is not: releases
-are synthesized for keys forwarded by the old field, and its repeat chain is
-stopped. The Panel anchor is refreshed, and any unchanged candidate snapshot
-is re-presented because the compositor may have unmapped the popup during the
-handoff.
+The [field handoff decision](../adr/0070-composition-ownership-at-field-handoff.md)
+explains why the final focus level alone is insufficient.
 
 ### Actual State
 
@@ -122,9 +117,9 @@ The diff produces a minimal, idempotent effect set:
 - When a grab is wanted — freshly, or after a soft pause — and no grab resource
   exists: create the grab and begin a new keymap epoch.
 - On a focus-in edge: tell the client that focus entered.
-- On a focus-out edge: tell the client that focus left, abandon the in-flight
-  composition and candidate UI, clear the preedit, and commit the pending text
-  transaction.
+- On a focus-out edge, abandon the composition and candidate UI and tell
+  the client that focus left. Clear the preedit and commit the pending text
+  transaction only if the compositor has no new field in the same tick.
 - On a reactivate edge: fence the old field's key and repeat state, then
   re-anchor and re-present the Panel.
 

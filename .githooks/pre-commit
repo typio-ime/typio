@@ -12,7 +12,7 @@ set -eu
 #   `cargo metadata --locked` whenever a manifest or lockfile is staged.
 
 config_path=".cargo/config.toml"
-patch_header='[patch."https://github.com/ming2k/optics"]'
+patch_header='[patch."https://github.com/formastack/optics"]'
 changed=$(git diff --cached --name-only --diff-filter=ACMR)
 
 if printf '%s\n' "$changed" | grep -q '^\.cargo/config\.toml$'; then

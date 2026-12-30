@@ -47,26 +47,16 @@ A protocol session is **not** always followed by a full teardown:
   expensive rebuild (keymap compile, Wayland grab create, awaiting-keymap
   window).
 
-- **Reactivation** (activation while already active, with no intervening
-  deactivation) extends the same protocol session. The compositor moved focus
-  to a new text field inside the same window. The daemon keeps the grab and
-  the engine's in-flight composition, but releases old-field forwarded keys,
-  stops their repeat chain, and re-presents candidates at a refreshed Panel
-  anchor.
+- **Reactivation** keeps the grab, composition and candidates when the
+  compositor repeats activation without completing a deactivation.
+- **Field handoff** ends the first composition when the compositor commits
+  deactivation and then activates the next field. Both events can reach
+  Typio before the event loop next runs the focus controller.
 
-The commit event is the compositor's double-buffer commit point. Events in a
-batch (activation, deactivation, surrounding text, …) are provisional until
-that commit is delivered, which applies them atomically. The daemon records
-them as facts and classifies the batch at commit time; see
-[ADR-0018](../adr/0018-focus-transition-classification.md).
-
-ADR-0018 describes that classification as a pure helper taking three inputs —
-whether the session was active, whether it is active now, and whether the batch
-carried an activation — and reducing them to activation, reactivation,
-deactivation, or no-op. The tree does not carry that helper as a named
-function: the classification is realised as the recorded batch facts the
-derived-state step consumes, which the ADR accepts as a pragmatic step away
-from the pure-derived ideal.
+Editing facts such as surrounding text are buffered until the compositor
+completes the batch. The controller observes the final focus level and any
+unconsumed boundary. A completed deactivation survives further updates until
+observation. See the [field handoff decision](../adr/0070-composition-ownership-at-field-handoff.md).
 
 ### Session State
 
@@ -84,14 +74,10 @@ Lifetime rules:
 - **Destroyed** during ordered daemon shutdown after focus-out and before the
   runtime instance.
 
-The session state **survives** a deactivation. It is not tied one-to-one to
-the protocol session. This matters for two reasons:
-
-1. The engine's in-flight composition survives a soft pause. A quick
-   focus-out/focus-in (clicking from one field to another) does not reset the
-   engine.
-2. Surrounding text and content-type facts are cached across activations so
-   the engine sees context immediately on re-focus.
+Reusing the runtime context avoids rebuilding keyboard resources. Each
+activation starts a fresh pending editing snapshot. When one session ends,
+the engine discards the old composition and candidate state before the
+next editor gains focus.
 
 ### Grab / Focus Lifecycle
 

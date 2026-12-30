@@ -42,10 +42,12 @@ Build the native renderer dependency before the first run; see
 | `RUST_LOG` | Tracing output only | Optional; never required for a test to pass |
 | `TYPIO_ENGINE_PATH`, `--engine-dir` | Manual runs and development only | Optional; the shipped default is the system engine directory |
 
-**Test data and fixtures.** Tests that need an engine use in-process or
-spawned worker fixtures under the owning crate; tests that need a configuration
-file write it into a temporary directory created by the test itself. No test
-reads the developer's real configuration or engine directory.
+**Test data and fixtures.** The engine loader always checks the protocol
+example's `typio-engine-hello.toml` for parsing, registration and duplicate
+handling. It also checks any Compose, Mozc, Rime and Sherpa manifests under
+`../engines/typio-engine-*/`, preferring generated manifests in `build/`.
+An available worker must complete its schema probe. No sibling checkout is
+required. Tests that need writable configuration use temporary directories.
 
 **Isolation and teardown.** Tests that create temporary directories, sockets, or
 child processes must remove or reap them when they finish. A test that leaves a
@@ -70,11 +72,13 @@ libraries are a link-time dependency.
 | Cargo build and test | `cargo build --workspace`; `cargo test --workspace`; no Optics `NEEDED` entry or rpath in `typio` / `typio-settings` | Yes |
 | Documentation governance | `tools/check-docs.sh` | Yes |
 | RustSec audit | `cargo audit` | Yes |
-| Valgrind leak gate | Leak-sensitive suites (`icon_badge`, `text_raster`, `panel`) under `--errors-for-leak-kinds=definite`, with `tools/valgrind-leak-gate.supp` | Yes |
+| Valgrind leak gate | Leak-sensitive suites (`icon_badge`, `text_raster`, `panel`) under `--errors-for-leak-kinds=definite`, with `FONTCONFIG_FILE` set to `tools/valgrind-fonts.conf` | Yes |
 
-The leak gate suppresses only libfontconfig's process-lifetime pattern cache. A
-real leak on the Typio side, or a failing test under Valgrind, fails the gate;
-each run's exit status is checked individually rather than through a pipeline.
+Only the Valgrind step uses a dedicated Fontconfig configuration. It loads
+installed fonts from `/usr/share/fonts` and uses the XDG cache. This keeps
+distribution-specific XML rules and their process-global allocations out
+of the measurement. No project suppressions apply. Any definite leak or
+test failure fails the gate. The standard Cargo job keeps the system rules.
 
 When a test runner, environment variable, or CI suite list changes, this page
 changes in the same pull request.

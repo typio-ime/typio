@@ -117,12 +117,8 @@ impl ApplyTarget
     }
 
     fn reactivate(&mut self) {
-        // A compositor can batch deactivate(old) + activate(new) into one
-        // active-to-active transition. The grab and composition belong to the
-        // input method and survive, but the key gesture belongs to the old
-        // field. Reset its gesture ownership; the ordered keyboard boundary
-        // pairs virtual-keyboard releases in the input driver. Keep
-        // pending composition text intact along with the engine composition.
+        // The session stayed active. Fence key gestures and refresh the
+        // panel anchor while retaining the ongoing composition.
         self.1.fence_key_routing();
         let _ = self.2.stop();
         let state = self.0.state_mut();
@@ -351,6 +347,44 @@ mod tests {
                 Call::Reactivate,
             ]
         );
+    }
+
+    #[test]
+    fn field_handoff_resets_before_reentry_without_writing_to_the_new_field() {
+        use crate::focus_controller::GrabWant;
+        use typio_host_types::{FocusBoundary, InputFacts};
+
+        let previous = DesiredState {
+            grab: GrabWant::Yes,
+            ..Default::default()
+        };
+        let facts = InputFacts {
+            connection_alive: true,
+            engine_present: true,
+            im_is_active: true,
+            focus_boundary: FocusBoundary::SessionEnded,
+            ..Default::default()
+        };
+        let actual = ActualState {
+            grab: GrabResourceState::Ready,
+            connection_alive: true,
+            ic_focused: true,
+        };
+        let desired = focus_controller::reduce(&facts, &previous);
+        let mut rec = Recorder::new();
+        apply(&focus_controller::diff(&desired, &actual), &mut rec);
+        assert_eq!(
+            rec.calls,
+            [Call::DiscardComposition, Call::FocusOut, Call::FocusIn]
+        );
+
+        // Re-observing the same level must never repeat these effects.
+        let stable = InputFacts {
+            focus_boundary: FocusBoundary::None,
+            ..facts
+        };
+        let next = focus_controller::reduce(&stable, &desired);
+        assert_eq!(focus_controller::diff(&next, &actual), EffectSet::default());
     }
 
     #[test]

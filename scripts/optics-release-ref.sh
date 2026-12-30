@@ -11,7 +11,7 @@ fi
 
 refs=$(
     sed -n \
-        's/^[a-zA-Z0-9_-]* = { git = "https:\/\/github.com\/ming2k\/optics", tag = "\([^"]*\)".* }$/\1/p' \
+        's/^[a-zA-Z0-9_-]* = { git = "https:\/\/github.com\/formastack\/optics", tag = "\([^"]*\)".* }$/\1/p' \
         "$manifest"
 )
 package_count=$(printf '%s\n' "$refs" | sed '/^$/d' | wc -l)

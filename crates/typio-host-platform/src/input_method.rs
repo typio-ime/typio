@@ -32,8 +32,6 @@ use wayland_client::protocol::wl_compositor::WlCompositor;
 use wayland_client::protocol::{wl_keyboard, wl_registry, wl_seat, wl_shm, wl_surface};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle};
 
-use crate::InputFacts;
-use crate::Modifiers;
 use crate::panel::Panel;
 use crate::panel_coordinator::PanelCoordinator;
 use crate::panel_present_gate::PresentationRecord;
@@ -50,6 +48,7 @@ use crate::protocols::viewporter::wp_viewport::WpViewport;
 use crate::protocols::viewporter::wp_viewporter::WpViewporter;
 use crate::protocols::virtual_keyboard_v1::zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1;
 use crate::protocols::virtual_keyboard_v1::zwp_virtual_keyboard_v1::{self, ZwpVirtualKeyboardV1};
+use crate::{FocusBoundary, InputFacts, Modifiers};
 
 /// A decoded key event with xkbcommon-resolved keysym.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -97,9 +96,9 @@ pub struct SessionState {
     pub active: bool,
     /// Surrounding text from the focused application.
     pub surrounding_text: Option<String>,
-    /// Cursor position in characters.
+    /// Cursor position in UTF-8 bytes.
     pub cursor: u32,
-    /// Anchor position in characters.
+    /// Selection anchor in UTF-8 bytes.
     pub anchor: u32,
     /// Content hint from the focused application.
     pub content_hint: u32,
@@ -733,10 +732,16 @@ impl InputMethodState {
         self.pending_input.push(KeyboardInput::Boundary);
     }
 
-    fn activate(&mut self) {
-        self.active = true;
-        self.facts.im_focus_changed = true;
+    fn record_focus(&mut self, active: bool) {
+        self.active = active;
+        if self.facts.focus_boundary == FocusBoundary::None {
+            self.facts.focus_boundary = FocusBoundary::Observed;
+        }
         self.keyboard_boundary();
+    }
+
+    fn activate(&mut self) {
+        self.record_focus(true);
         self.pending = SessionState {
             active: true,
             ..SessionState::default()
@@ -744,9 +749,7 @@ impl InputMethodState {
     }
 
     fn deactivate(&mut self) {
-        self.active = false;
-        self.facts.im_focus_changed = true;
-        self.keyboard_boundary();
+        self.record_focus(false);
         self.pending.active = false;
     }
 
@@ -754,6 +757,14 @@ impl InputMethodState {
         self.serial = self.serial.wrapping_add(1);
         self.initialized = true;
         self.facts.im_done_serial = self.serial;
+        // A later activate/done can arrive before the controller runs.
+        // If the focus loss has already been observed, never replay it.
+        if self.facts.focus_boundary == FocusBoundary::Observed
+            && self.current.active
+            && !self.pending.active
+        {
+            self.facts.focus_boundary = FocusBoundary::SessionEnded;
+        }
         self.apply_pending_to_current();
     }
 
@@ -1884,15 +1895,38 @@ mod tests {
         state.done();
         state.done();
         let facts = state.take_facts();
-        assert!(facts.im_focus_changed);
+        assert_eq!(facts.focus_boundary, FocusBoundary::Observed);
         assert!(facts.im_is_active);
         assert_eq!(facts.im_done_serial, 3);
         state.done();
-        assert!(!state.take_facts().im_focus_changed);
+        assert_eq!(state.take_facts().focus_boundary, FocusBoundary::None);
         state.deactivate();
-        assert!(state.take_facts().im_focus_changed);
+        assert_eq!(state.take_facts().focus_boundary, FocusBoundary::Observed);
         state.done();
-        assert!(!state.take_facts().im_focus_changed);
+        assert_eq!(state.take_facts().focus_boundary, FocusBoundary::None);
+    }
+
+    #[test]
+    fn only_a_committed_deactivation_ends_the_session() {
+        let mut state = keyboard_state();
+        state.activate();
+        state.done();
+        state.take_facts();
+
+        state.deactivate();
+        state.activate();
+        state.done();
+        assert_eq!(state.take_facts().focus_boundary, FocusBoundary::Observed);
+
+        state.deactivate();
+        state.done();
+        state.activate();
+        state.done();
+        state.done();
+        let facts = state.take_facts();
+        assert!(facts.im_is_active);
+        assert_eq!(facts.focus_boundary, FocusBoundary::SessionEnded);
+        assert_eq!(state.take_facts().focus_boundary, FocusBoundary::None);
     }
 
     #[test]
@@ -1902,13 +1936,13 @@ mod tests {
         state.deactivate();
         state.done();
         let facts = state.take_facts();
-        assert!(facts.im_focus_changed);
+        assert_eq!(facts.focus_boundary, FocusBoundary::Observed);
         assert!(!facts.im_is_active);
         state.deactivate();
         state.activate();
         state.done();
         let facts = state.take_facts();
-        assert!(facts.im_focus_changed);
+        assert_eq!(facts.focus_boundary, FocusBoundary::Observed);
         assert!(facts.im_is_active);
     }
 
