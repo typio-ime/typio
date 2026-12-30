@@ -8,7 +8,7 @@
 # The generated .cargo/config.toml is ignored by Git. Cargo resolves a local
 # lockfile in that worktree; the repository hook keeps the local lockfile out
 # of commits. Remove the generated file before promoting an Optics release.
-[patch."https://github.com/ming2k/optics"]
+[patch."https://github.com/formastack/optics"]
 # Patch the orthogonal Optics crates directly; their internal workspace path
 # dependencies resolve the remaining `optics-*` crates from the sibling checkout.
 optics-gfx = { path = "../optics/crates/optics-gfx" }

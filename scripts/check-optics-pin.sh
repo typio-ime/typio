@@ -9,7 +9,8 @@
 # Optics repository. Run from the repository root.
 set -eu
 
-repo_url=${OPTICS_REPO_URL:-https://github.com/ming2k/optics}
+source_url=https://github.com/formastack/optics
+repo_url=${OPTICS_REPO_URL:-$source_url}
 workflow=${1:-.github/workflows/ci.yml}
 
 tag=$(scripts/optics-release-ref.sh Cargo.toml)
@@ -35,6 +36,14 @@ fi
 if [ "$commit" != "$pinned" ]; then
     printf 'error: Cargo.toml pins Optics %s (commit %s), but %s sets OPTICS_PINNED_REF=%s\n' \
         "$tag" "$commit" "$workflow" "$pinned" >&2
+    exit 1
+fi
+
+# Cargo can retain a previous commit even when the tag name is unchanged.
+# Reject stale or mixed SDK sources before building any native libraries.
+locked=$(sed -n 's|^source = "\(git+https://github\.com/[^/]*/optics?.*\)"$|\1|p' Cargo.lock | sort -u)
+if [ "$locked" != "git+$source_url?tag=$tag#$commit" ]; then
+    printf 'error: Cargo.lock must resolve Optics %s to %s at %s\n' "$tag" "$commit" "$source_url" >&2
     exit 1
 fi
 

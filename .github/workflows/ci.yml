@@ -12,7 +12,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  OPTICS_PINNED_REF: 96de8231caafdabf98c2354a0243f7db5e79fb1b
+  OPTICS_PINNED_REF: b4afbc0edb89b8f79c536799da6018e2d36a7910
 
 jobs:
   cargo-check-format-lint:

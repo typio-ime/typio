@@ -165,10 +165,22 @@ cargo check -p typio-daemon   # regenerates the local patched Cargo.lock
 
 If `local` is tracked on a remote, update it with `git push --force-with-lease origin local`.
 
+## Check the release source
+
+The Rust dependencies and native build use the same signed release from
+`https://github.com/formastack/optics`. In a canonical checkout, run
+`scripts/check-optics-pin.sh` after changing the release. It compares the
+published tag, the CI revision and the resolved Cargo sources. Use
+`cargo metadata --locked --format-version 1` to validate the full graph.
+
+If a local override still names the old repository, update its patch
+table header to match `.cargo/optics-local.toml`. Keep other local
+settings and regenerate the patched lockfile only in that worktree.
+
 ## Git Hook Guard and Maintenance
 
 `.githooks/pre-commit` switches behavior based on whether `.cargo/config.toml`
-contains `[patch."https://github.com/ming2k/optics"]`:
+contains `[patch."https://github.com/formastack/optics"]`:
 
 - **Always**: refuses a staged `.cargo/config.toml`.
 - **Local Optics mode (`typio-local/`)**: refuses staged `Cargo.lock` changes
