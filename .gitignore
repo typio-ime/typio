@@ -117,3 +117,7 @@ typio*.log
 temp_*.txt
 sherpa-onnx-*
 *.tar.bz2
+
+# Worktree-specific Cargo overrides
+/.cargo/local.toml
+/.cargo/optics-local.toml

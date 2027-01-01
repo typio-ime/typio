@@ -21,7 +21,7 @@ meson compile -C ../optics/build
 
 export OPTICS_BUILD_DIR="$PWD/../optics/build"
 export OPTICS_SOURCE_DIR="$PWD/../optics"
-export OPTICS_DYNAMIC=1   # fast shared-library dev iteration (set automatically by .cargo/optics-local.toml)
+export OPTICS_DYNAMIC=1   # fast shared-library dev iteration (set automatically by .cargo/local.toml.example)
 
 cargo build -p typio-daemon --bin typio
 cargo test -p typio-daemon
@@ -29,7 +29,7 @@ cargo test -p typio-daemon
 ```
 
 The Optics export variables must be present in every shell that runs `cargo
-build`, `test`, or `run` (or configured via `.cargo/optics-local.toml` in a
+build`, `test`, or `run` (or configured via `.cargo/local.toml.example` in a
 linked `typio-local` worktree). `OPTICS_BUILD_DIR` and `OPTICS_SOURCE_DIR` cover
 every Optics layer (`gfx`, `text`, `ui`, `window`, and `app`), including
 `typio-settings`; per-library `OPTICS_GFX_*` / `OPTICS_TEXT_*` / `OPTICS_UI_*` /
@@ -39,7 +39,7 @@ overrides.
 Typio's `optics` dependency enables Optics's `static` feature by default, so
 canonical and release builds embed `liboptics_*.a` archives into the Typio
 binaries (only OS/system libraries remain dynamic, with no build-tree rpath).
-During local development, setting `OPTICS_DYNAMIC=1` (as `.cargo/optics-local.toml`
+During local development, setting `OPTICS_DYNAMIC=1` (as `.cargo/local.toml.example`
 does in `typio-local`) links shared `liboptics_*.so` libraries with `-Wl,-rpath`
 so C and shader edits take effect without relinking Rust; pass
 `OPTICS_DYNAMIC=0` to verify the production static link on demand. `typio-runtime`,

@@ -1,5 +1,12 @@
 # Local Worktree
 
+Keep machine-specific paths in `.cargo/config.toml` in the linked
+worktree. The shared `.cargo/local.toml.example` is a setup template.
+When upgrading, preserve any edits to the old template in the ignored
+copy before pulling. Check `git check-ignore -v .cargo/config.toml`
+and review `git diff --cached -- .cargo Cargo.lock` before promoting changes
+to `main`.
+
 This guide defines how to develop and integrate Typio against a local sibling
 **Optics** checkout. To keep canonical builds isolated from local overrides,
 the workflow uses a linked Git worktree: the primary worktree (`main`) stays
@@ -16,7 +23,7 @@ for fast iteration.
 | `Cargo.toml` | Identical across both branches (`optics-*` crates with `features = ["static"]`) | Same |
 | Rust bindings | Tagged `optics-gfx` / `optics-text` / `optics-app` from Git | Sibling `../optics/crates/optics-*` via `[patch]` |
 | `Cargo.lock` | Canonical, tagged, committed | Worktree-local, never committed |
-| Cargo config | `.cargo/config.toml` absent | Copied from [.cargo/optics-local.toml](../../.cargo/optics-local.toml) |
+| Cargo config | `.cargo/config.toml` absent | Copied from [.cargo/local.toml.example](../../.cargo/local.toml.example) |
 | Native linkage | Static `liboptics_*.a` archives (default `static` feature) | Shared `../optics/build/` via `[env] OPTICS_DYNAMIC = "1"` + `-rpath` |
 | Target cache | Primary `target/` | Worktree-local `target/` |
 
@@ -54,10 +61,10 @@ projects/
 2. **Enable local Optics mode and hooks** inside `projects/typio-local/`:
    ```bash
    cd ../typio-local
-   cp .cargo/optics-local.toml .cargo/config.toml
+   cp .cargo/local.toml.example .cargo/config.toml
    git config core.hooksPath .githooks
    ```
-   [.cargo/optics-local.toml](../../.cargo/optics-local.toml) patches
+   [.cargo/local.toml.example](../../.cargo/local.toml.example) patches
    `optics-gfx`, `optics-text`, and `optics-app` to `../optics/crates/*`
    (whose path deps resolve the remaining `optics-*` crates) and sets `OPTICS_BUILD_DIR`, `OPTICS_SOURCE_DIR`, and
    `OPTICS_DYNAMIC = "1"` so local builds link `liboptics_*.so` from

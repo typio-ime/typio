@@ -55,7 +55,7 @@ discovered on the build host.
   via environment variables or `pkg-config`; no Optics source is vendored here.
 - **`[INV-WKS-07]`** Local cross-repository mode is a linked worktree, not a
   committed change: it activates through `.cargo/config.toml` copied from
-  `.cargo/optics-local.toml`, and neither that file nor the local `Cargo.lock`
+  `.cargo/local.toml.example`, and neither that file nor the local `Cargo.lock`
   may be committed while its `[patch]` table is active.
 - **`[INV-WKS-08]`** The daemon package is the single version source for
   releases. Do not add a second version source.
@@ -122,7 +122,7 @@ clients only over TIP.
 | Rust bindings | Tagged `optics-gfx`, `optics-text`, and `optics-app` crates in `[workspace.dependencies]` | Sibling `../optics/crates/optics-*` through a Cargo `[patch]` table |
 | Native libraries | `pkg-config` or the local Meson build tree | Sibling `../optics/build` (shared, via `OPTICS_DYNAMIC=1`) |
 | `Cargo.lock` | Remote Git commits; tracked in Git | Local path dependencies; ignored by the commit hook |
-| Cargo configuration | Default, or `.cargo/config.example.toml` | `.cargo/config.toml` copied from `.cargo/optics-local.toml` |
+| Cargo configuration | Default, or `.cargo/config.example.toml` | `.cargo/config.toml` copied from `.cargo/local.toml.example` |
 
 The workspace pins the orthogonal Optics crates to one tagged Optics release
 (tag `v0.0.106` in `[workspace.dependencies]` at the time of writing), each with
@@ -161,7 +161,7 @@ per-library `*_BUILD_DIR` variables are unset.
 Local cross-repository mode is a **linked Git worktree**: the primary worktree
 stays on `main` with the canonical graph, while a long-lived `local` worktree
 resolves live sibling Optics sources. Activating it means copying
-`.cargo/optics-local.toml` to `.cargo/config.toml` and installing the repository
+`.cargo/local.toml.example` to `.cargo/config.toml` and installing the repository
 hooks with `git config core.hooksPath .githooks`. The hook refuses to commit a
 `Cargo.lock` that reflects local paths, and refuses a release-shaped version bump
 while local mode is active. Promoting an Optics release — moving the Optics

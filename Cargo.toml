@@ -52,7 +52,7 @@ xkbcommon = "0.9"
 # layer they use (`optics-gfx`, `optics-text`, `optics-app`). Canonical and
 # production builds statically link Optics archives by default via
 # `features = ["static"]`. A linked development worktree copies
-# .cargo/optics-local.toml to .cargo/config.toml, which patches those crates to
+# .cargo/local.toml.example to .cargo/config.toml, which patches those crates to
 # ../optics/crates/* and sets `[env] OPTICS_DYNAMIC = "1"` for fast
 # shared-library iteration; downstream packagers that prefer shared system
 # libraries can set `OPTICS_DYNAMIC=1` in the build environment.

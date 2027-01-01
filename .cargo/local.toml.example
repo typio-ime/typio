@@ -2,7 +2,7 @@
 # development.
 #
 # Enable this file only in a linked Typio worktree:
-#   cp .cargo/optics-local.toml .cargo/config.toml
+#   cp .cargo/local.toml.example .cargo/config.toml
 #   git config core.hooksPath .githooks
 #
 # The generated .cargo/config.toml is ignored by Git. Cargo resolves a local
